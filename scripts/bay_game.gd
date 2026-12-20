@@ -13,6 +13,7 @@ const WindSettings = preload("res://scripts/wind_settings.gd")
 const BoardContactAudio = preload("res://scripts/board_contact_audio.gd")
 const AmbientAudio = preload("res://scripts/ambient_audio.gd")
 const WaveBreakers = preload("res://scripts/wave_breakers.gd")
+const SAILING_RADIUS := 10000.0
 
 var sailing := Sailing.new()
 var landscape := Landscape.new()
@@ -138,7 +139,7 @@ func _physics_process(delta: float) -> void:
 		var contact_water := Water.height(sailing.position, time)
 		sailing.update_landing(contact_water, (contact_water - previous_water) / delta)
 	var hit_shore := landscape.hits_land(sailing.position)
-	if hit_shore or sailing.position.length() > 230.0:
+	if hit_shore or sailing.position.length() > SAILING_RADIUS:
 		sailing.position = previous_position
 		sailing.speed = 0.0
 		sailing.wipeout("Hit the shoreline" if hit_shore else "Left the sailing area")
@@ -156,6 +157,7 @@ func _physics_process(delta: float) -> void:
 	var impact := board_contact.update_contact(sailing, time, delta)
 	rider.contact_bounce = maxf(rider.contact_bounce, impact * 0.085)
 	rider.animate(sailing, time, delta)
+	landscape.follow_ocean(sailing.position)
 	landscape.animate(time)
 	wave_breakers.update_breakers(sailing.position, sailing.forward(), time, delta, swell_settings.values.breaking_crests, landscape.hits_land, swell_settings.values.shore_breakers, landscape.shore_sample)
 	wake.update_wake(sailing, delta, time)
@@ -254,6 +256,7 @@ func _vibrate(weak: float, strong: float, duration: float) -> void:
 
 func _reset() -> void:
 	sailing.reset()
+	landscape.follow_ocean(sailing.position)
 	ambient_audio.update_state(sailing)
 	keyboard_trim = 0.0
 	wake.reset()

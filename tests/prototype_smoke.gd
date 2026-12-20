@@ -548,10 +548,27 @@ func _test_collision_reasons(game: Node) -> void:
 	await frames(2)
 	check(game.sailing.wipeout_reason == "Hit the shoreline", "shoreline wipeout identifies the shoreline")
 	game._reset()
+	var ocean_tiles: Node3D = game.landscape.ocean_tiles
+	var original_tiles := ocean_tiles.get_children()
+	var buoy_at: Vector3 = game.landscape.buoy_nodes[0].position
 	game.sailing.position = Vector2(0.0, 231.0)
+	game.sailing.heading = PI
+	game.sailing.speed = 12.0
+	game.sailing.planing = true
+	await frames(2)
+	check(game.sailing.wipeout_time == 0.0 and game.sailing.position.y > 231.0, "a planing board sails through the former bay boundary")
+	game.sailing.position = Vector2(3500.0, 8000.0)
+	await frames(2)
+	var offset: Vector2 = game.sailing.position - Vector2(ocean_tiles.position.x, ocean_tiles.position.z)
+	check(game.sailing.wipeout_time == 0.0 and absf(offset.x) <= game.landscape.OCEAN_RECENTER_STEP * 0.5 and absf(offset.y) <= game.landscape.OCEAN_RECENTER_STEP * 0.5, "detailed ocean follows the board kilometres offshore")
+	check(ocean_tiles.get_child_count() == 9 and ocean_tiles.get_children() == original_tiles, "offshore sailing reuses the same nine ocean tiles")
+	check(Vector2(game.landscape.buoy_nodes[0].position.x, game.landscape.buoy_nodes[0].position.z) == Vector2(buoy_at.x, buoy_at.z) and game.landscape.hits_land(Vector2(-166.0, -24.0)), "moving ocean tiles leaves the island and buoy positions fixed")
+	check(is_equal_approx(Water.depth(game.sailing.position), Bathymetry.OCEAN_DEPTH) and is_finite(Water.height(game.sailing.position, game.time)), "offshore sailing continues on the travelling swell beyond the seabed grid")
+	game.sailing.position = Vector2(0.0, game.SAILING_RADIUS + 1.0)
 	await frames(2)
 	check(game.sailing.wipeout_reason == "Left the sailing area", "boundary wipeout identifies the sailing area limit")
 	game._reset()
+	check(ocean_tiles.position.is_zero_approx(), "restarting the session immediately recentres the ocean on the bay")
 
 
 func _test_control_preferences(game: Node) -> void:

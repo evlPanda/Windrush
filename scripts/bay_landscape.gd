@@ -4,9 +4,15 @@ const Geometry = preload("res://scripts/geometry.gd")
 const Water = preload("res://scripts/water_surface.gd")
 const Bathymetry = preload("res://scripts/bathymetry.gd")
 const ISLANDS = Bathymetry.ISLANDS
+const OCEAN_TILE_SIZE := 520.0
+const OCEAN_DETAIL_SUBDIVISIONS := 329
+# Move by whole cells of the high-detail mesh so nearby waves retain the
+# same world-space vertices when the nine ocean tiles are repositioned.
+const OCEAN_RECENTER_STEP := OCEAN_TILE_SIZE / (OCEAN_DETAIL_SUBDIVISIONS + 1) * 64.0
 
 var buoy_nodes: Array[Node3D] = []
 var ocean_material := ShaderMaterial.new()
+var ocean_tiles := Node3D.new()
 var sun_direction := Vector3.UP
 var tree_trunk := Geometry.material(Color("987153"))
 var leaf_light := Geometry.material(Color("61aa53"))
@@ -62,20 +68,28 @@ func _build_ocean() -> void:
 	ocean_material.shader = preload("res://shaders/ocean.gdshader")
 	refresh_water()
 	ocean_material.set_shader_parameter("sun_direction", sun_direction)
-	# Dense matching edges across the playable bay, with coarser outer ocean.
-	# The nine tiles share world-space wave coordinates and identical materials.
-	var centers := [-480.0, 0.0, 480.0]
-	var widths := [440.0, 520.0, 440.0]
-	var subdivisions := [69, 329, 69]
+	# Keep the dense central tile around the rider, with coarser outer ocean.
+	# All nine tiles share world-space waves and are reused as we sail away.
+	ocean_tiles.name = "OceanTiles"
+	add_child(ocean_tiles)
+	var centers := [-OCEAN_TILE_SIZE, 0.0, OCEAN_TILE_SIZE]
+	var subdivisions := [69, OCEAN_DETAIL_SUBDIVISIONS, 69]
 	for x in range(3):
 		for z in range(3):
 			var ocean := PlaneMesh.new()
-			ocean.size = Vector2(widths[x], widths[z])
+			ocean.size = Vector2.ONE * OCEAN_TILE_SIZE
 			ocean.subdivide_width = subdivisions[x]
 			ocean.subdivide_depth = subdivisions[z]
-			var instance := Geometry.add_mesh(self, ocean, ocean_material, Vector3(centers[x], Water.SEA_LEVEL, centers[z]))
+			var instance := Geometry.add_mesh(ocean_tiles, ocean, ocean_material, Vector3(centers[x], Water.SEA_LEVEL, centers[z]))
 			instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			instance.extra_cull_margin = 8.0
+
+
+func follow_ocean(at: Vector2) -> void:
+	var center := at.snapped(Vector2.ONE * OCEAN_RECENTER_STEP)
+	var target := Vector3(center.x, 0.0, center.y)
+	if ocean_tiles.position != target:
+		ocean_tiles.position = target
 
 
 func refresh_water() -> void:
