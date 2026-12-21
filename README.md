@@ -36,7 +36,7 @@ The Gold Coast maps use adapted real-world terrain data, with modelled bathymetr
 
 ## Get out there
 
-The first free-sailing prototype, **v0.1**, is available for macOS and Windows.
+The latest free-sailing prototype, **v0.1.1**, is built for macOS and Windows. Each release includes a source commit ID and SHA-256 checksums for the downloads.
 
 **[Download Windrush](https://github.com/evlPanda/Windrush-Releases/releases)**
 
