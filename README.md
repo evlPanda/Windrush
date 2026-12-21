@@ -1,20 +1,75 @@
 # Windrush
 
-Windrush is a toy-like 3D arcade windsurfing simulator with apparent wind, adjustable swell, planing, assisted tacks and gybes, surfing and jumps.
+*One more run. The tide's right and it's still blowing.*
 
-**Version 0.1** is the first free-sailing prototype. Download a Mac or Windows build from the [releases page](https://github.com/evlPanda/Windrush/releases).
+![Windsurfer carving beneath a breaking turquoise wave](design/screenshots/reef-break.png)
 
-## Playing
+You know the drill. Wake up in the van, stick your head out, see the trees bending and forget about breakfast. There's salt on everything you own, the wetsuit smells questionable, and you've already worked out which sail you're rigging.
 
-- Left and right arrows steer. The left controller stick provides analogue steering.
-- S sheets in, W sheets out. The controller trigger provides analogue sail trim.
-- A toggles automatic trim. Space queues a jump or pop from a wave.
-- Esc opens settings. R restarts the session.
+That's the feeling behind **Windrush**, a little arcade windsurfing game for anyone who's ever chased a forecast halfway down the coast.
 
-## Development
+The graphics are straight out of a childhood spent playing Nintendo. The sailing is inspired by the real thing. Sheet in, hook in, get into the straps and feel the board pop onto the plane. Find a clean swell, bear away a touch and see how long you can stay on the face. Hit the next ramp and send it.
 
-Open `project.godot` with the standard Godot 4.8 editor and run the main scene. On macOS, `Play Windrush.command` launches the project directly.
+## Pick your spot
 
-The project includes macOS and Windows Desktop export presets. Install the matching standard Godot export templates to build a standalone release.
+- **Island Bay** — turquoise water, a tropical coastline and a reef break to play on. Best place to go looking for a proper wave.
+- **Gold Coast Broadwater, Queensland** — launch off Broadwater Tourist Park in a 17-knot northeasterly and blast across the channels.
+- **Shearwater, Runaway Bay** — a 20-knot southerly, metre-high swell, mangroves on Crab Island and the long run past South Straddie. There's even a rigging park and the Bayview Harbour towers.
 
-See [the game design](design/README.md) and [third-party notices](THIRD_PARTY_NOTICES.txt) for more information.
+The Gold Coast maps use adapted real-world terrain data, with modelled bathymetry and stylised scenery.
+
+![A windy afternoon sailing at Shearwater on the Gold Coast](design/screenshots/shearwater.png)
+
+## The good stuff
+
+- Apparent wind that shifts forward as you pick up speed. You'll want to keep sheeting in.
+- A proper pop onto the plane, harness stance, assisted tacks and carve gybes.
+- Travelling gusts, chop, whitecaps, shoaling waves and breaking reef surf. Get the line right and the swell will give you a little extra send.
+- Wave jumps, with the board and rig tucked up in the air.
+- A surf camera that swings around to the shoreward side when you're riding a wave.
+- Wind from 10 to 50 knots, adjustable swell, tide, gusts and even the sun's position for the date and time you choose.
+- A few sail colours and rider outfits. Boardies and a harness will do nicely.
+
+![Rider carving along the wave face from the surf camera](design/screenshots/surf-camera.png)
+
+![Windsurfer hanging beneath the boom in a jump](design/mid-jump-hanging.png)
+
+## Get out there
+
+The first free-sailing prototype, **v0.1**, is available for macOS and Windows.
+
+**[Download Windrush](https://github.com/evlPanda/Windrush-Releases/releases)**
+
+The latest development version is in this repository. It's still early days, so expect the occasional spectacular stack and plenty of tweaking along the way.
+
+### Controls
+
+| Action | Keyboard | DualShock 4 |
+| --- | --- | --- |
+| Steer | Left / Right arrows | Left stick |
+| Sheet in / out | S / W | Right trigger |
+| Toggle auto trim | A | Cross |
+| Jump / pop | Space | Circle |
+| Zoom in / out | Z / X | |
+| Restart | R | Triangle |
+| Options | Esc | Options |
+
+Everything starts with free sailing. Play around with the wind, swell and camera in Options, find a setup you love, and see what you can get out of it.
+
+## Under the bonnet
+
+Built with standard **Godot 4.8** and GDScript using the Compatibility renderer.
+
+To run the latest development version, clone this repository, open `project.godot` in Godot and run the game. On macOS, `Play Windrush.command` also launches the project if Godot is installed in Applications.
+
+macOS and Windows export presets are included. Install the matching Godot export templates to build a standalone executable.
+
+For the curious, there's a [game design document](design/README.md), [terrain data attribution](assets/maps/Broadwater-Source.md) and [third-party notices](THIRD_PARTY_NOTICES.txt).
+
+## Got a few miles on the water?
+
+I'd love to hear how it feels underfoot. Is the board coming onto the plane at the right moment? Does the rig feel loaded on a broad reach? Can you hold a rail through a gybe? Are those waves worth driving all night for?
+
+Share your thoughts, bugs and favourite sailing spots in [GitHub Issues](https://github.com/evlPanda/Windrush/issues).
+
+See you out the back. 🤙
