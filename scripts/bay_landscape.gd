@@ -7,10 +7,12 @@ const ISLANDS = Bathymetry.ISLANDS
 const Broadwater = preload("res://scripts/broadwater_terrain.gd")
 const BroadwaterLandscape = preload("res://scripts/broadwater_landscape.gd")
 const OCEAN_TILE_SIZE := 520.0
-const OCEAN_DETAIL_SUBDIVISIONS := 329
+const OCEAN_DETAIL_TILE_SIZE := 320.0
+const OCEAN_DETAIL_SUBDIVISIONS := 203
+const OCEAN_OUTER_TILE_SIZE := (OCEAN_TILE_SIZE * 3.0 - OCEAN_DETAIL_TILE_SIZE) / 2.0
 # Move by whole cells of the high-detail mesh so nearby waves retain the
 # same world-space vertices when the nine ocean tiles are repositioned.
-const OCEAN_RECENTER_STEP := OCEAN_TILE_SIZE / (OCEAN_DETAIL_SUBDIVISIONS + 1) * 64.0
+const OCEAN_RECENTER_STEP := OCEAN_DETAIL_TILE_SIZE / (OCEAN_DETAIL_SUBDIVISIONS + 1) * 64.0
 
 var real_coast := false
 var location_index := 0
@@ -20,6 +22,7 @@ var buoy_nodes: Array[Node3D] = []
 var ocean_material := ShaderMaterial.new()
 var ocean_tiles := Node3D.new()
 var barrel_revision := -1
+var break_energy_revision := -1
 var sun_direction := Vector3.UP
 var sun: DirectionalLight3D
 var sky_material: ProceduralSkyMaterial
@@ -161,16 +164,20 @@ func _build_ocean() -> void:
 	ocean_material.shader = preload("res://shaders/ocean.gdshader")
 	refresh_water()
 	ocean_material.set_shader_parameter("sun_direction", sun_direction)
+	ocean_material.set_shader_parameter("ocean_detail_half_width", OCEAN_DETAIL_TILE_SIZE * 0.5)
+	ocean_material.set_shader_parameter("ocean_outer_spacing", OCEAN_OUTER_TILE_SIZE / 70.0)
 	# Keep the dense central tile around the rider, with coarser outer ocean.
 	# All nine tiles share world-space waves and are reused as we sail away.
 	ocean_tiles.name = "OceanTiles"
 	add_child(ocean_tiles)
-	var centers := [-OCEAN_TILE_SIZE, 0.0, OCEAN_TILE_SIZE]
+	var outer_center := (OCEAN_OUTER_TILE_SIZE + OCEAN_DETAIL_TILE_SIZE) * 0.5
+	var centers := [-outer_center, 0.0, outer_center]
+	var sizes := [OCEAN_OUTER_TILE_SIZE, OCEAN_DETAIL_TILE_SIZE, OCEAN_OUTER_TILE_SIZE]
 	var subdivisions := [69, OCEAN_DETAIL_SUBDIVISIONS, 69]
 	for x in range(3):
 		for z in range(3):
 			var ocean := PlaneMesh.new()
-			ocean.size = Vector2.ONE * OCEAN_TILE_SIZE
+			ocean.size = Vector2(sizes[x], sizes[z])
 			ocean.subdivide_width = subdivisions[x]
 			ocean.subdivide_depth = subdivisions[z]
 			var instance := Geometry.add_mesh(ocean_tiles, ocean, ocean_material, Vector3(centers[x], Water.SEA_LEVEL, centers[z]))
@@ -184,6 +191,10 @@ func refresh_barrels(_time: float) -> void:
 	if barrel_revision != field.revision:
 		barrel_revision = field.revision
 		field.apply(ocean_material)
+	var energy := Water.break_energy
+	if break_energy_revision != energy.revision:
+		break_energy_revision = energy.revision
+		energy.apply(ocean_material)
 
 
 func follow_ocean(at: Vector2) -> void:
@@ -192,6 +203,7 @@ func follow_ocean(at: Vector2) -> void:
 	if ocean_tiles.position != target:
 		ocean_tiles.position = target
 		horizon.position = target
+		ocean_material.set_shader_parameter("ocean_grid_center", center)
 
 
 func refresh_water() -> void:
@@ -361,6 +373,8 @@ func _build_buoys(locations: Array = [Vector2(23, 24), Vector2(74, -36), Vector2
 
 func animate(time: float) -> void:
 	ocean_material.set_shader_parameter("wave_time", time)
+	ocean_material.set_shader_parameter("tidal_displacement", Water.tidal_offset(time))
+	ocean_material.set_shader_parameter("tidal_velocity", Water.tidal_velocity)
 	for buoy in buoy_nodes:
 		var at := Vector2(buoy.position.x, buoy.position.z)
 		buoy.position.y = Water.height(at, time) + 0.08

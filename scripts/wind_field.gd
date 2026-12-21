@@ -3,11 +3,15 @@ extends RefCounted
 ## the same repeating raster, so the rider can see the gust before meeting it.
 
 const WindSettings = preload("res://scripts/wind_settings.gd")
+const WindShadow = preload("res://scripts/wind_shadow.gd")
 const CELLS := 16
 const CELL_PIXELS := 24
 const SIZE := CELLS * CELL_PIXELS
 
 var enabled := false
+var shadows_enabled := false
+var shadow_strength := 0.0
+var shadow := WindShadow.new()
 var mean_from := Vector2.UP
 var mean_speed := WindSettings.DEFAULT_SPEED_MPS
 var flow := Vector2.DOWN
@@ -28,6 +32,10 @@ func configure(settings: WindSettings) -> void:
 	mean_speed = settings.speed_mps()
 	flow = -mean_from
 	across = Vector2(flow.y, -flow.x)
+	shadows_enabled = settings.wind_shadows_enabled and settings.shadow_strength > 0.0
+	shadow_strength = settings.shadow_strength / 100.0
+	if shadows_enabled:
+		shadow.configure(settings.location_index, flow)
 	strength = float(settings.gust_values.strength) / 100.0
 	lull_depth = float(settings.gust_values.lull) / 100.0
 	shift = deg_to_rad(float(settings.gust_values.shift))
@@ -109,20 +117,26 @@ func patch(at: Vector2, time: float) -> Vector3:
 	return _texel(x, y).lerp(_texel(x + 1, y), blend.x).lerp(_texel(x, y + 1).lerp(_texel(x + 1, y + 1), blend.x), blend.y)
 
 
+func shelter_at(at: Vector2) -> float:
+	return shadow.sample(at) * shadow_strength if shadows_enabled else 0.0
+
+
 func sample(at: Vector2, time: float) -> Vector2:
+	var shelter := shelter_at(at)
 	if not enabled:
-		return mean_from * mean_speed
+		return mean_from * mean_speed * (1.0 - shelter)
 	var value := patch(at, time)
 	var multiplier := 1.0 + strength * value.x - lull_depth * value.y * (1.0 - value.x)
 	var angle := clampf((value.z * 255.0 - 128.0) / 127.0, -1.0, 1.0) * shift
-	return mean_from.rotated(angle) * mean_speed * multiplier
+	return mean_from.rotated(angle) * mean_speed * multiplier * (1.0 - shelter)
 
 
 func apply_material(material: ShaderMaterial) -> void:
 	material.set_shader_parameter("gusts_enabled", enabled)
+	material.set_shader_parameter("gust_mean_knots", mean_speed * WindSettings.KNOTS_PER_MPS)
+	shadow.apply_material(material, shadows_enabled, shadow_strength)
 	if enabled:
 		material.set_shader_parameter("gust_field", texture)
 		material.set_shader_parameter("gust_period", period)
 		material.set_shader_parameter("gust_time_scale", time_scale)
 		material.set_shader_parameter("gust_amounts", Vector2(strength, lull_depth))
-		material.set_shader_parameter("gust_mean_knots", mean_speed * WindSettings.KNOTS_PER_MPS)

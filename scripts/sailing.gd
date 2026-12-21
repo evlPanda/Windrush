@@ -31,7 +31,9 @@ const HIGH_SPEED_DRAG_COEFFICIENT := 0.040
 
 var position := START_POSITION
 var heading := START_HEADING
-var speed := 0.0
+var speed := 0.0 # Speed through the water.
+var water_current := Vector2.ZERO
+var air_drift := Vector2.ZERO
 var trim := 0.0
 var ideal_trim := 0.56
 var sail_power := 0.0
@@ -75,8 +77,8 @@ func _init() -> void:
 
 func set_wind_from(direction: Vector2) -> void:
 	wind_from = direction.normalized()
-	point_of_sail = rad_to_deg(acos(clampf(forward().dot(wind_from), -1.0, 1.0)))
-	var crosswind := right().dot(wind_from)
+	_update_point_of_sail()
+	var crosswind := right().dot(sailing_wind_from())
 	if absf(crosswind) > 0.001:
 		sail_side = -signf(crosswind)
 	manoeuvre = ""
@@ -86,6 +88,7 @@ func set_wind_from(direction: Vector2) -> void:
 
 func set_wind_speed(value: float) -> void:
 	wind_speed = maxf(value, 0.0)
+	_update_point_of_sail()
 	_update_apparent_wind()
 
 
@@ -94,8 +97,27 @@ func apply_local_wind(wind: Vector2) -> void:
 	wind_speed = wind.length()
 	if wind_speed > 0.001:
 		wind_from = wind / wind_speed
-	point_of_sail = rad_to_deg(acos(clampf(forward().dot(wind_from), -1.0, 1.0)))
+	_update_point_of_sail()
 	_update_apparent_wind()
+
+
+func apply_current(current: Vector2) -> void:
+	water_current = current
+	_update_point_of_sail()
+	_update_apparent_wind()
+
+
+func sailing_wind_from() -> Vector2:
+	var flow := wind_from * wind_speed + water_current
+	return flow.normalized() if flow.length_squared() > 0.000001 else wind_from
+
+
+func _update_point_of_sail() -> void:
+	point_of_sail = rad_to_deg(acos(clampf(forward().dot(sailing_wind_from()), -1.0, 1.0)))
+
+
+func ground_velocity() -> Vector2:
+	return forward() * speed + (air_drift if airborne else water_current)
 
 
 func forward() -> Vector2:
@@ -122,6 +144,8 @@ func displacement_hump() -> float:
 
 func reset() -> void:
 	position = START_POSITION
+	water_current = Vector2.ZERO
+	air_drift = Vector2.ZERO
 	# Start across the wind so every preset permits an immediate launch.
 	var beam := wind_from.rotated(PI / 2.0)
 	if beam.y < -0.001:
@@ -166,6 +190,7 @@ func step(delta: float, steering: float, requested_trim: float, swell_gradient: 
 		if wipeout_time == 0.0:
 			trim = 0.0
 			wipeout_reason = ""
+		position += water_current * delta
 		_update_apparent_wind()
 		return
 
@@ -180,7 +205,7 @@ func step(delta: float, steering: float, requested_trim: float, swell_gradient: 
 		turn_response *= 0.32
 	turn_rate = move_toward(turn_rate, -steering * turn_response, delta * 3.1)
 	heading = wrapf(heading + turn_rate * delta, -PI, PI)
-	point_of_sail = rad_to_deg(acos(clampf(forward().dot(wind_from), -1.0, 1.0)))
+	_update_point_of_sail()
 	if airborne:
 		_step_airborne(delta)
 		return
@@ -189,7 +214,7 @@ func step(delta: float, steering: float, requested_trim: float, swell_gradient: 
 	var surf_support := _update_surfing(swell_gradient, swell_velocity)
 	_update_speed(delta, surf_support)
 	_update_apparent_wind()
-	position += forward() * speed * delta
+	position += ground_velocity() * delta
 
 
 func queue_pop() -> void:
@@ -213,6 +238,7 @@ func try_launch(water_y: float, rise_rate: float, following_rate: float, interva
 	var launch_speed := clampf(rise_rate + boost, 1.8, 8.5)
 	if following_rate >= launch_speed - 0.15:
 		return false
+	air_drift = water_current
 	airborne = true
 	planing = false
 	planing_pop_time = 0.0
@@ -286,7 +312,7 @@ func _step_airborne(delta: float) -> void:
 	jump_peak = maxf(jump_peak, air_y - jump_origin_y)
 	speed = maxf(0.0, speed - delta * (0.06 + 0.006 * speed * speed))
 	_update_apparent_wind()
-	position += forward() * speed * delta
+	position += ground_velocity() * delta
 
 
 func update_landing(water_y: float, water_rate: float) -> void:
@@ -332,7 +358,7 @@ func _reset_jump() -> void:
 func _update_apparent_wind() -> void:
 	# Both wind vectors point toward their source. The board adds a headwind
 	# equal to its own velocity, so the apparent wind moves forward as we plane.
-	apparent_wind = wind_from * wind_speed + forward() * speed
+	apparent_wind = wind_from * wind_speed + ground_velocity()
 	apparent_wind_speed = apparent_wind.length()
 	if apparent_wind_speed > 0.001:
 		apparent_wind_angle = rad_to_deg(acos(clampf(forward().dot(apparent_wind / apparent_wind_speed), -1.0, 1.0)))
@@ -399,12 +425,12 @@ func _update_surfing(swell_gradient: Vector2, swell_velocity: Vector2) -> float:
 	var slope_acceleration := -GRAVITY * slope / sqrt(1.0 + slope * slope)
 	wave_acceleration = slope_acceleration * surf_effect_multiplier
 	if slope > 0.0:
-		var relative_rise := swell_gradient.dot(forward() * speed - swell_velocity)
+		var relative_rise := swell_gradient.dot(ground_velocity() - swell_velocity)
 		var stationary_rise := slope * maxf(speed, 0.5)
 		var climb_fraction := clampf(relative_rise / stationary_rise, 0.0, 1.0)
 		wave_acceleration = slope_acceleration * climb_fraction
 	var swell_speed := swell_velocity.length()
-	var wave_direction_speed := speed * forward().dot(swell_velocity.normalized())
+	var wave_direction_speed := ground_velocity().dot(swell_velocity.normalized())
 	var support := 0.0
 	if swell_speed > 0.0 and wave_direction_speed > 1.5:
 		var matching := 1.0 - smoothstep(0.60, 2.80, absf(wave_direction_speed - swell_speed))
@@ -414,7 +440,7 @@ func _update_surfing(swell_gradient: Vector2, swell_velocity: Vector2) -> float:
 
 
 func _update_sail_side() -> void:
-	var crosswind := right().dot(wind_from)
+	var crosswind := right().dot(sailing_wind_from())
 	if absf(crosswind) < 0.12:
 		return
 	var new_side := -signf(crosswind)

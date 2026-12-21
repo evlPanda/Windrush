@@ -10,9 +10,21 @@ That's the feeling behind **Windrush**, a little arcade windsurfing game for any
 
 The graphics are straight out of a childhood spent playing Nintendo. The sailing is inspired by the real thing. Sheet in, hook in, get into the straps and feel the board pop onto the plane. Find a clean swell, bear away a touch and see how long you can stay on the face. Hit the next ramp and send it.
 
+## Five seconds of send
+
+Six little slices of actual gameplay. Click any loop for the full-size 720p video.
+
+| Blasting across the bay | Rail-to-rail carve gybe |
+| :---: | :---: |
+| [![Planing at 25 knots across turquoise water](design/clips/01-blasting.gif)](design/clips/01-blasting.mp4) | [![Carving through a gybe in open water](design/clips/02-carve-gybe.gif)](design/clips/02-carve-gybe.mp4) |
+| **Sending it off a ramp** | **Out on the reef** |
+| [![Launching off a real travelling swell](design/clips/03-wave-jump.gif)](design/clips/03-wave-jump.mp4) | [![Sailing amongst breaking waves and whitewater](design/clips/04-reef-surf.gif)](design/clips/04-reef-surf.mp4) |
+| **A southerly at Shearwater** | **Island hopping** |
+| [![Blasting alongside another sailor at Shearwater](design/clips/05-shearwater.gif)](design/clips/05-shearwater.mp4) | [![Sailing towards a new offshore island](design/clips/06-island-hopping.gif)](design/clips/06-island-hopping.mp4) |
+
 ## Pick your spot
 
-- **Island Bay** — turquoise water, a tropical coastline and a reef break to play on. Best place to go looking for a proper wave.
+- **Island Bay** — turquoise water, a tropical coastline, three offshore islands and a reef break to play on. Best place to go looking for a proper wave.
 - **Gold Coast Broadwater, Queensland** — launch off Broadwater Tourist Park in a 17-knot northeasterly and blast across the channels.
 - **Shearwater, Runaway Bay** — a 20-knot southerly, metre-high swell, mangroves on Crab Island and the long run past South Straddie. There's even a rigging park and the Bayview Harbour towers.
 

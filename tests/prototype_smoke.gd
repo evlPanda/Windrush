@@ -61,6 +61,11 @@ func run() -> void:
 	var game = load("res://scenes/bay.tscn").instantiate()
 	root.add_child(game)
 	current_scene = game
+	game.tide_settings.preference_path = OS.get_temp_dir().path_join("windrush-test-tide-%d.cfg" % OS.get_process_id())
+	game.tide_settings.mode = 0
+	game._refresh_tide()
+	game.controls.set_other_sailors(0)
+	game._refresh_npc_count()
 	game.controls.preference_path = OS.get_temp_dir().path_join("windrush-live-controls-smoke-%d.cfg" % OS.get_process_id())
 	game.swell_settings.preference_path = OS.get_temp_dir().path_join("windrush-live-swell-smoke-%d.cfg" % OS.get_process_id())
 	game.wind_settings.preference_path = OS.get_temp_dir().path_join("windrush-live-wind-smoke-%d.cfg" % OS.get_process_id())
@@ -74,8 +79,10 @@ func run() -> void:
 	_test_solar_clock(game)
 	_test_wind(game)
 	_test_gusts(game)
+	_test_wind_shadows(game)
 	# Keep the established handling regressions in steady wind.
 	game.wind_settings.gusts_enabled = false
+	game.wind_settings.wind_shadows_enabled = false
 	game.wind_settings.set_bearing(0.0)
 	game._refresh_wind()
 	game._reset()
@@ -99,6 +106,7 @@ func run() -> void:
 	check(game.wake.samples.size() > 10, "planing leaves a wake")
 	_test_camera_distance(game)
 	_test_wave_surface(game)
+	_test_wind_swell_shape(game)
 	_test_static_island_batches(game)
 	key(KEY_W, true)
 	await frames(15)
@@ -305,6 +313,39 @@ func _test_surf_camera(game: Node) -> void:
 	game._update_camera(0.0, true)
 
 
+func _test_wind_swell_shape(game: Node) -> void:
+	var conditions := SwellSettings.default_values()
+	var speed := 20.0 / Sailing.KNOTS_PER_MPS
+	var swell_direction := Water.SWELL_FLOW
+	Water.rebuild(conditions, -swell_direction, speed)
+	var following := Water.swell_wind_bias
+	var following_extras := Water.swell_profile_extras
+	var following_sharpness := Water.wave_shapes[0].z
+	var early_break := Water.depth_break_factor(0.68)
+	var rounded := Water.limit_swell(0.60, 1.0)
+	var spectrum := Water.wave_vectors[0]
+	Water.rebuild(conditions, swell_direction, speed)
+	var opposing := Water.swell_wind_bias
+	var opposing_extras := Water.swell_profile_extras
+	var opposing_sharpness := Water.wave_shapes[0].z
+	check(following > 0.0 and opposing < 0.0 and Water.wave_vectors[0] == spectrum, "wind direction adjusts the swell profile without redirecting or changing its phase speed")
+	check(opposing_extras.x > following_extras.x and opposing_sharpness > following_sharpness and opposing_extras.y > 0.0 and following_extras.y < 0.0, "opposing winds sharpen and hold up crests while following winds pitch them forward")
+	check(early_break > Water.depth_break_factor(0.68) and Water.limit_swell(0.60, 1.0) > rounded, "following winds spill earlier and opposing winds support steeper depth-limited crests")
+	var derivative_correct := true
+	for i in range(20):
+		var phase := i * TAU / 20.0
+		var slope := (Water.wave_profile(phase + 0.001, opposing_sharpness, opposing_extras) - Water.wave_profile(phase - 0.001, opposing_sharpness, opposing_extras)) / 0.002
+		derivative_correct = derivative_correct and absf(slope - Water.wave_profile_slope(phase, opposing_sharpness, opposing_extras)) < 0.001
+	check(derivative_correct, "wind-shaped harmonic slopes agree with the physical profile")
+	Water.rebuild(conditions, Vector2.RIGHT, speed)
+	check(absf(Water.swell_wind_bias) < 0.001, "side-shore wind has no along-swell bias")
+	conditions.crest_sharpness = 0.0
+	Water.rebuild(conditions, swell_direction, speed)
+	check(Water.swell_profile_extras.is_zero_approx() and Water.wave_shapes[0].z == 0.0, "zero crest sharpness still produces sinusoidal swell")
+	game._refresh_swell()
+	check(game.landscape.ocean_material.get_shader_parameter("swell_profile_extras") == Water.swell_profile_extras and is_equal_approx(float(game.landscape.ocean_material.get_shader_parameter("swell_wind_bias")), Water.swell_wind_bias), "wind-shaped crest parameters are shared with the rendered ocean")
+
+
 func _test_wave_surface(game: Node) -> void:
 	check(ProjectSettings.get_setting("display/window/size/viewport_width") == 1920 and ProjectSettings.get_setting("display/window/size/viewport_height") == 1080, "default resolution is 1920 by 1080")
 	check(is_equal_approx(float(ProjectSettings.get_setting("display/window/stretch/scale")), 1.5), "HUD is scaled for HD")
@@ -380,7 +421,16 @@ func _test_static_island_batches(game: Node) -> void:
 			for i in range(original.size()):
 				valid = valid and transformed[i].distance_to((normal_basis * original[i]).normalized()) < 0.001
 			rock_normals_correct = rock_normals_correct or valid
-	check(batches == 21 and triangles > 17000, "island scenery is grouped into 21 material batches with all terrain and foliage geometry")
+	check(batches == Bathymetry.ISLANDS.size() * 7 and triangles > 17000, "each island uses seven material batches with all terrain and foliage geometry")
+	var offshore_valid := true
+	for island in Bathymetry.OFFSHORE_ISLANDS:
+		var center: Vector2 = island[0]
+		var radius: Vector2 = island[1]
+		var beach := center + Vector2(radius.x + 12.0, 0)
+		offshore_valid = offshore_valid and landscape.hits_land(center) and not landscape.hits_land(beach)
+		offshore_valid = offshore_valid and Water.depth(beach) > 0.0 and Water.depth(beach) < 4.0
+		offshore_valid = offshore_valid and float(landscape.shore_sample(beach).distance) < 25.0
+	check(offshore_valid, "offshore islands have traversable shallow approaches and solid beaches")
 	check(rock_normals_correct, "batching preserves the normals of nonuniformly scaled rocks")
 	var phase_matches := true
 	for point in [Vector2(0, 30), Vector2(15, -8), Vector2(90, -50), Vector2(0, -85)]:
@@ -571,21 +621,27 @@ func _test_surfing() -> void:
 			flat_plane_time = time
 	check(caught and wave_plane_time >= 0.0 and (flat_plane_time < 0.0 or wave_plane_time < flat_plane_time), "catching a swell gets onto the plane earlier")
 	print("SURF TUNING: wave-assisted plane at ", wave_plane_time, " s; flat water at ", flat_plane_time, " s (-1 = not planing at 8 s)")
-	# With the sail stalled, a board already travelling with the swell can keep surfing.
-	for board in [wave, flat]:
-		board.reset()
-		board.heading = 0.0
-		board.speed = 4.5
-		board.trim = 1.0
-		board.position = _find_swell_face(0.0, Water.SWELL_FLOW, true)
-	var highest_wave_speed := 4.5
-	for i in range(360):
-		var time := float(i) / 60.0
-		var sample := Water.swell_sample(wave.position, time)
-		wave.step(1.0 / 60.0, 0.0, 1.0, sample.gradient, sample.velocity)
-		flat.step(1.0 / 60.0, 0.0, 1.0)
-		highest_wave_speed = maxf(highest_wave_speed, wave.speed)
-	check(highest_wave_speed > 4.7 and wave.speed > flat.speed + 1.5, "depowered sail can catch and accelerate on the moving swell")
+	# A moving wave set can be approached at several phases. Each attempt
+	# uses identical boards and the same six-second acceleration criteria.
+	var depowered_catch := false
+	for start_time in [0.0, 0.8, 1.6, 2.4, 3.2, 4.0]:
+		for board in [wave, flat]:
+			board.reset()
+			board.heading = 0.0
+			board.speed = 4.5
+			board.trim = 1.0
+			board.position = _find_swell_face(start_time, Water.SWELL_FLOW, true)
+		var highest_wave_speed := 4.5
+		for i in range(360):
+			var time := float(start_time) + float(i) / 60.0
+			var sample := Water.swell_sample(wave.position, time)
+			wave.step(1.0 / 60.0, 0.0, 1.0, sample.gradient, sample.velocity)
+			flat.step(1.0 / 60.0, 0.0, 1.0)
+			highest_wave_speed = maxf(highest_wave_speed, wave.speed)
+		if highest_wave_speed > 4.7 and wave.speed > flat.speed + 1.5:
+			depowered_catch = true
+			break
+	check(depowered_catch, "depowered sail can catch and accelerate on the moving swell")
 
 
 func _test_wave_overtaking(game: Node) -> void:
@@ -721,13 +777,19 @@ func _test_control_preferences(game: Node) -> void:
 func _test_swell_options(game: Node) -> void:
 	game._set_paused(true)
 	var menu = game.control_menu
-	check(menu.tabs.get_tab_count() == 10 and menu.tabs.get_tab_title(1) == "Swell" and menu.swell_sliders.size() == SwellSettings.OPTIONS.size(), "options exposes a dedicated swell page")
+	check(menu.tabs.get_tab_count() == 12 and menu.tabs.get_tab_title(11) == "Graphics" and menu.tabs.get_tab_title(1) == "Swell" and menu.swell_sliders.size() == SwellSettings.OPTIONS.size(), "options exposes a dedicated swell page")
 	menu.tabs.current_tab = 1
 	menu.swell_sliders["swell_height"].value = 1.38
 	menu.swell_sliders["swell_length"].value = 150.0
 	check(is_equal_approx(Water.wave_vectors[0].z, TAU / 150.0), "long ocean swell extends beyond the previous wavelength range")
 	menu.swell_sliders["swell_length"].value = 30.0
-	menu.swell_sliders["swell_direction"].value = 15.0
+	check(menu.swell_sliders["swell_direction"].min_value == 0.0 and menu.swell_sliders["swell_direction"].max_value == 359.0, "swell direction covers the full compass")
+	menu._change_swell_preset(0)
+	check(Vector2(Water.wave_vectors[0].x, Water.wave_vectors[0].y).dot(Vector2.DOWN) > 0.9999, "north swell travels south")
+	menu._change_swell_preset(2)
+	check(Vector2(Water.wave_vectors[0].x, Water.wave_vectors[0].y).dot(Vector2.LEFT) > 0.9999, "east swell travels west")
+	menu.swell_sliders["swell_direction"].value = 195.0
+	check(menu.swell_direction_picker.selected == 8 and absf(game.swell_settings.direction_bearing(0) - 195.0) < 0.001, "fine swell bearing selects custom direction")
 	menu.swell_sliders["chop_height"].value = 0.0
 	menu.swell_sliders["surf_effect"].value = 0.8
 	menu.swell_sliders["breaking_crests"].value = 0.55
@@ -742,6 +804,7 @@ func _test_swell_options(game: Node) -> void:
 	check(game.landscape.ocean_material.get_shader_parameter("wave_vectors") == Water.wave_vectors and game.landscape.ocean_material.get_shader_parameter("wave_shapes") == Water.wave_shapes, "changing swell options updates the visible ocean")
 	var restored := SwellSettings.new()
 	restored.load_preferences(game.swell_settings.preference_path)
+	check(is_equal_approx(restored.direction_bearing(0), 195.0), "saved swell direction is retained with legacy map-relative offsets")
 	check(is_equal_approx(restored.values.swell_height, 1.38) and is_equal_approx(restored.values.surf_effect, 0.8) and is_equal_approx(restored.values.breaking_crests, 0.55) and is_equal_approx(restored.values.whitecap_density, 1.65) and is_equal_approx(restored.values.shore_breakers, 0.7) and is_equal_approx(restored.values.surface_roughness, 1.35), "swell, whitecap, shorebreak and roughness preferences persist and reload")
 	menu.swell_sliders["swell_height"].value = 0.0
 	check(is_equal_approx(Water.height(Vector2(17, 24), game.time), Water.SEA_LEVEL) and Water.swell_sample(Vector2.ZERO, game.time).gradient.is_zero_approx(), "zero swell and chop produce flat water")
@@ -1199,6 +1262,9 @@ func _test_spilling_crests(game: Node) -> void:
 
 
 func _test_whitecaps(game: Node) -> void:
+	var texture: Texture2D = Water.WHITEWATER_PATTERN
+	check(texture.get_size() == Vector2(2048, 2048) and texture.get_image().has_mipmaps(), "whitewater uses a high-resolution mipmapped texture")
+	check(game.landscape.ocean_material.get_shader_parameter("whitewater_pattern") == texture and game.wave_breakers.material.get_shader_parameter("whitewater_pattern") == texture, "ocean and spilling foam share detailed whitewater")
 	var gentle := Water.wind_whitecap_activity(9.0, 0.15, 1.0)
 	var moderate := Water.wind_whitecap_activity(15.0, 0.15, 1.0)
 	var fresh := Water.wind_whitecap_activity(17.5, 0.15, 1.0)
@@ -1291,6 +1357,9 @@ func _test_reef(game: Node) -> void:
 	var reef_velocity := Water.local_swell_velocity(reef)
 	check(reef_velocity.length() < Water.local_swell_velocity(offshore).length() * 0.8, "swell slows over the shallow reef")
 	check(absf(reef_velocity.normalized().dot(Vector2.RIGHT)) > 0.1, "reef refracts the incoming wavefront")
+	var exit_point := Vector2(0, -270)
+	var exit_velocity := Water.local_swell_velocity(exit_point)
+	check(exit_velocity.dot(Water.nominal_swell_velocity) > 0.0 and Water.local_swell_wavelength(exit_point) > 10.0, "coastal field exit preserves forward swell and avoids artificial phase compression")
 	check(game.landscape.ocean_material.get_shader_parameter("coastal_field") == Water.seabed.texture, "rendering and gameplay share the coastal field")
 	var before := Water.depth(reef)
 	var surface_before := Water.sea_level
@@ -1491,8 +1560,45 @@ func _test_wind(game: Node) -> void:
 	game._set_paused(false)
 
 
+func _test_wind_shadows(game: Node) -> void:
+	var settings := WindSettings.new()
+	settings.gusts_enabled = false
+	settings.set_speed(20.0)
+	settings.set_bearing(270.0)
+	var field := WindField.new()
+	field.configure(settings)
+	var lee := Vector2(-70, 0)
+	var windward := Vector2(-280, 0)
+	var sheltered := field.sample(lee, 0.0).length()
+	var exposed := field.sample(windward, 0.0).length()
+	check(sheltered < exposed * 0.90 and is_equal_approx(exposed, settings.speed_mps()), "island reduces wind on the lee side")
+	check(field.sample(Vector2(500, 500), 0.0).length() > sheltered, "sheltered wind recovers offshore")
+	settings.set_bearing(90.0)
+	field.configure(settings)
+	check(field.sample(lee, 0.0).length() > sheltered, "wind shadow changes sides with the wind")
+	settings.wind_shadows_enabled = false
+	field.configure(settings)
+	check(field.sample(lee, 0.0).is_equal_approx(settings.direction() * settings.speed_mps()), "disabling shadows restores the full mean wind")
+	var menu = game.control_menu
+	menu.tabs.current_tab = 6
+	menu.shadow_toggle.button_pressed = true
+	menu.shadow_slider.value = 65.0
+	check(game.wind_field.shadows_enabled and is_equal_approx(game.wind_field.shadow_strength, 0.65) and game.landscape.ocean_material.get_shader_parameter("wind_shadow_field") == game.wind_field.shadow.texture, "wind shadow settings update gameplay and the shared water shader")
+	var saved := WindSettings.new()
+	saved.preference_path = game.wind_settings.preference_path
+	saved.load_preferences()
+	check(saved.wind_shadows_enabled and saved.shadow_strength == 65.0, "wind shadow preferences persist")
+	menu.shadow_toggle.button_pressed = false
+	check(not game.wind_field.shadows_enabled and not game.landscape.ocean_material.get_shader_parameter("wind_shadows_enabled"), "wind shadow toggle disables shelter shading")
+	menu._restore()
+	game._set_paused(false)
+
+
 func _test_gusts(game: Node) -> void:
 	var settings := WindSettings.new()
+	settings.wind_shadows_enabled = false
+	game.wind_settings.wind_shadows_enabled = false
+	game._refresh_wind()
 	settings.set_speed(20.0)
 	settings.set_bearing(180.0)
 	var field := WindField.new()

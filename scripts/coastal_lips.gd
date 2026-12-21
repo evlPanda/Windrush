@@ -2,8 +2,8 @@ extends RefCounted
 ## Trace actual breaking crests across adjacent transects and loft the rolling lip.
 
 const Water = preload("res://scripts/water_surface.gd")
-const HALF_WIDTH := 45.0
-const HALF_LENGTH := 55.0
+const HALF_WIDTH := 32.5
+const HALF_LENGTH := 40.0
 const LANE_STEP := 2.5
 const SCAN_INTERVAL := 0.18
 const MESH_INTERVAL := 0.055
@@ -13,7 +13,7 @@ const OUTER_LAST := 15
 const ROOF_LAST := 22
 const WALL_LAST := 26
 const LIP_DETAIL_STEP := 1.05
-const LIP_DETAIL_RADIUS := 42.0
+const LIP_DETAIL_RADIUS := 28.0
 const PEEL_TAPER_LENGTH := 4.0
 const LANES_PER_FRAME := 6
 
@@ -439,7 +439,7 @@ func _triangle_height(at: Vector2, a: Vector3, b: Vector3, c: Vector3, floor_hei
 func _breaking_state(at: Vector2, velocity: Vector2, time: float, raw_crest: float, strength: float, coast_amount: float) -> Dictionary:
 	var raw := maxf(0.0, raw_crest)
 	var flow := velocity.normalized()
-	var local_wavelength := TAU * velocity.length() / Water.wave_vectors[0].w
+	var local_wavelength := Water.local_swell_wavelength(at)
 	var face_length := clampf(local_wavelength * 0.34, 2.5, 18.0)
 	var crest_y := Water.base_height(at, time)
 	var front_y := Water.base_height(at + flow * face_length, time)
@@ -457,10 +457,11 @@ func _breaking_state(at: Vector2, velocity: Vector2, time: float, raw_crest: flo
 		# Surf similarity: steeper shelves and longer swell favor plunging.
 		var similarity := slope / sqrt(maxf(Water.swell_reference_height / offshore_length, 0.004))
 		var ratio := 2.0 * raw / maxf(depth, 0.1)
-		stage = smoothstep(0.62, 1.80, ratio)
+		var shift := -0.09 * Water.swell_wind_bias
+		stage = smoothstep(0.62 + shift, 1.80 + shift, ratio)
 		var opening := smoothstep(0.08, 0.34, stage) * (1.0 - smoothstep(0.86, 1.0, stage))
 		var potential := smoothstep(0.10, 0.36, similarity) * smoothstep(0.38, 1.0, raw) * smoothstep(0.55, 1.05, depth) * opening * strength * coast_amount * Water.barrel_amount
-		plunge = smoothstep(0.06, 0.65, potential)
+		plunge = smoothstep(0.06, 0.65, potential * (1.0 - 0.30 * Water.swell_wind_bias))
 		if plunge > 0.0:
 			# The raw swell already includes the local shoaling gain.
 			# Measure the deepening front trough before depth-limited breaking
@@ -474,7 +475,7 @@ func _breaking_state(at: Vector2, velocity: Vector2, time: float, raw_crest: flo
 			var visible_height := maxf(height, crest_y - surface_trough)
 			var shoaled_height := minf(raw - raw_trough, maxf(visible_height * 1.5, depth * 1.4))
 			height = lerpf(height, maxf(visible_height, shoaled_height), plunge)
-			span = clampf(maxf(height * 1.28, face_length * 0.57), 0.65, minf(7.5, maxf(1.0, local_wavelength * 0.29)))
+			span = clampf(maxf(height * 1.28, face_length * 0.57) * (1.0 - 0.12 * Water.swell_wind_bias), 0.65, minf(7.5, maxf(1.0, local_wavelength * 0.29)))
 	return {"at": at, "velocity": velocity, "strength": strength, "plunge": plunge, "stage": stage, "height": height, "span": span, "face_length": face_length, "crest_y": crest_y}
 
 

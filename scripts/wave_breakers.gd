@@ -20,6 +20,7 @@ var foam_velocities := PackedVector2Array()
 var foam_mesh_time := -INF
 var foam_revision := -1
 var barrel_revision := -1
+var energy_revision := -1
 var material := ShaderMaterial.new()
 var curl_surface := ArrayMesh.new()
 var curl_mesh := MeshInstance3D.new()
@@ -94,6 +95,9 @@ func reset() -> void:
 	surface.clear_surfaces()
 	curl_surface.clear_surfaces()
 	coastal_lips.reset()
+	Water.break_energy.clear()
+	Water.break_energy.apply(material)
+	Water.break_energy.apply(curl_material)
 	Water.barrel_field.apply(material)
 	for spray in sprays:
 		spray.emitting = false
@@ -101,7 +105,7 @@ func reset() -> void:
 
 func update_breakers(origin: Vector2, forward: Vector2, time: float, delta: float, amount: float, hits_land: Callable, shore_amount: float = 0.0, shore_info: Callable = Callable()) -> void:
 	if (amount <= 0.0 and shore_amount <= 0.0) or Water.wave_shapes[0].x <= 0.0:
-		if not breakers.is_empty() or not remnants.is_empty() or not coastal_lips.links.is_empty() or coastal_lips.scanning or coastal_lips.scan_ready:
+		if not breakers.is_empty() or not remnants.is_empty() or not coastal_lips.links.is_empty() or coastal_lips.scanning or coastal_lips.scan_ready or not Water.break_energy.patches.is_empty():
 			reset()
 		return
 	_update_crests(time, delta, hits_land, shore_info)
@@ -123,12 +127,45 @@ func update_breakers(origin: Vector2, forward: Vector2, time: float, delta: floa
 	var offshore_curl := amount if Water.swell_reference_height >= 1.2 else 0.0
 	var coastal_curl := shore_amount if coast_nearby else 0.0
 	curl_material.set_shader_parameter("wave_time", time)
+	curl_material.set_shader_parameter("tidal_displacement", Water.tidal_offset(time))
+	curl_material.set_shader_parameter("tidal_velocity", Water.tidal_velocity)
 	coastal_lips.update(curl_surface, origin, time, coastal_curl, offshore_curl)
+	_update_break_energy(origin, time, hits_land)
 	if barrel_revision != Water.barrel_field.revision:
 		barrel_revision = Water.barrel_field.revision
 		Water.barrel_field.apply(material)
 	if not coastal_lips.links.is_empty():
 		curl_material.set_shader_parameter("crest_mesh_time", coastal_lips.mesh_time)
+
+
+func _update_break_energy(origin: Vector2, time: float, hits_land: Callable) -> void:
+	var field := Water.break_energy
+	if Water.break_energy_loss <= 0.0:
+		return
+	if not field.begin_update(origin, time, Water.local_swell_velocity(origin), Water.local_swell_velocity, hits_land):
+		return
+	# Once a spilling event is well underway, remove the energy of its
+	# travelling crest. Its existing spray/remnants carry the whitewater.
+	for event in breakers:
+		if float(event.age) / float(event.duration) < 0.62:
+			continue
+		var at: Vector2 = event.center
+		field.record(at, Water.local_swell_velocity(at), Water.local_swell_wavelength(at),
+			event.width, Water.break_energy_loss * lerpf(0.72, 1.0, event.strength))
+	# Continuous reef crests have many adjacent sections. A late plunging
+	# lip or substantial spilling section collapses locally while its
+	# unbroken shoulder continues peeling.
+	for column in coastal_lips.live_columns:
+		if column.strength < 0.58 or (column.plunge > 0.12 and column.stage < 0.85):
+			continue
+		var at: Vector2 = column.at
+		field.record(at, column.velocity, Water.local_swell_wavelength(at),
+			5.5, Water.break_energy_loss * lerpf(0.72, 1.0, column.strength))
+	field.publish()
+	if energy_revision != field.revision:
+		energy_revision = field.revision
+		field.apply(material)
+		field.apply(curl_material)
 
 
 func _try_breaker(origin: Vector2, forward: Vector2, time: float, amount: float, hits_land: Callable) -> void:
@@ -171,7 +208,7 @@ func shoreline_break_strength(at: Vector2, time: float, shore: Dictionary) -> fl
 		return 0.0
 	var slope: float = absf(Water.swell_sample(at, time).gradient.dot(flow))
 	var crest_factor := 1.0 - smoothstep(0.045, 0.20, slope)
-	var depth_factor := smoothstep(0.55, 0.95, 2.0 * crest / maxf(depth, 0.1))
+	var depth_factor := Water.depth_break_factor(2.0 * crest / maxf(depth, 0.1), 0.95)
 	return smoothstep(0.25, 0.85, crest) * depth_factor * crest_factor
 
 
@@ -287,7 +324,7 @@ func _update_remnants(delta: float, hits_land: Callable) -> void:
 		if foam.age >= REMNANT_DURATION or hits_land.call(foam.center):
 			remnants.remove_at(i)
 		else:
-			foam.center += foam.flow * 1.10 * delta
+			foam.center += (foam.flow * 1.10 + Water.tidal_velocity) * delta
 
 
 func _draw_foam(time: float) -> void:
@@ -297,6 +334,8 @@ func _draw_foam(time: float) -> void:
 		foam_revision = Water.revision
 		foam_mesh_time = -INF
 	material.set_shader_parameter("wave_time", time)
+	material.set_shader_parameter("tidal_displacement", Water.tidal_offset(time))
+	material.set_shader_parameter("tidal_velocity", Water.tidal_velocity)
 	if breakers.is_empty() and remnants.is_empty():
 		if surface.get_surface_count() > 0:
 			surface.clear_surfaces()

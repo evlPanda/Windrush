@@ -10,8 +10,10 @@ const ControlMenu = preload("res://scripts/control_menu.gd")
 const Water = preload("res://scripts/water_surface.gd")
 const SwellSettings = preload("res://scripts/swell_settings.gd")
 const WindSettings = preload("res://scripts/wind_settings.gd")
+const TideSettings = preload("res://scripts/tide_settings.gd")
 const WindField = preload("res://scripts/wind_field.gd")
 const SurfCamera = preload("res://scripts/surf_camera.gd")
+const NPCSailor = preload("res://scripts/npc_sailor.gd")
 const SolarClock = preload("res://scripts/solar_clock.gd")
 const BoardContactAudio = preload("res://scripts/board_contact_audio.gd")
 const AmbientAudio = preload("res://scripts/ambient_audio.gd")
@@ -33,6 +35,7 @@ var hud := Hud.new()
 var controls := Settings.new()
 var swell_settings := SwellSettings.new()
 var wind_settings := WindSettings.new()
+var tide_settings := TideSettings.new()
 var wind_field := WindField.new()
 var solar_clock := SolarClock.new()
 var control_menu := ControlMenu.new()
@@ -46,12 +49,17 @@ var board_contact := BoardContactAudio.new()
 var camera_target := Vector3.ZERO
 var camera_zoom := 1.0
 var surf_camera := SurfCamera.new()
+var other_sailors: Array[NPCSailor] = []
+var npc_retry_time := 0.0
 
 
 func _ready() -> void:
 	controls.load_preferences()
+	get_viewport().scaling_3d_scale = controls.render_scale
 	swell_settings.load_preferences()
 	wind_settings.load_preferences()
+	tide_settings.load_preferences()
+	Water.reset_tidal_flow(time)
 	solar_clock.load_preferences()
 	wind_field.configure(wind_settings)
 	Water.seabed.set_location(0)
@@ -85,6 +93,7 @@ func _ready() -> void:
 	control_menu.settings = controls
 	control_menu.swell_settings = swell_settings
 	control_menu.wind_settings = wind_settings
+	control_menu.tide_settings = tide_settings
 	control_menu.solar_clock = solar_clock
 	ui.add_child(control_menu)
 	control_menu.resume_requested.connect(func(): _set_paused(false))
@@ -92,6 +101,8 @@ func _ready() -> void:
 	control_menu.wind_changed.connect(_refresh_wind)
 	control_menu.time_changed.connect(_refresh_sun)
 	control_menu.location_changed.connect(_change_location)
+	control_menu.sailors_changed.connect(_refresh_npc_count)
+	control_menu.tide_changed.connect(_refresh_tide)
 	control_menu.auto_trim_toggled.connect(_set_auto_trim)
 	control_menu.rider_changed.connect(rider.refresh_appearance)
 	control_menu.rig_changed.connect(rider.refresh_rig)
@@ -103,6 +114,7 @@ func _ready() -> void:
 	_refresh_sun()
 	rider.animate(sailing, time, 1.0)
 	_update_camera(0.0, true)
+	_refresh_npc_count()
 
 
 func _input(event: InputEvent) -> void:
@@ -148,9 +160,12 @@ func _physics_process(delta: float) -> void:
 		_reset()
 	var previous_time := time
 	time += delta
+	tide_settings.advance(delta)
+	_refresh_tide()
 	if solar_clock.advance(delta):
 		_refresh_sun()
 	sailing.apply_local_wind(wind_field.sample(sailing.position, time))
+	hud.wind_shelter = wind_field.shelter_at(sailing.position)
 	var steering := Input.get_axis("steer_left", "steer_right")
 	var requested_trim := _read_trim(delta)
 	var previous_position := sailing.position
@@ -197,9 +212,86 @@ func _physics_process(delta: float) -> void:
 	wave_breakers.update_breakers(sailing.position, sailing.forward(), time, delta, swell_settings.values.breaking_crests, landscape.hits_land, swell_settings.values.shore_breakers, landscape.shore_sample)
 	landscape.refresh_barrels(time)
 	wake.update_wake(sailing, delta, time)
+	_update_npcs(delta)
 	ambient_audio.update_state(sailing)
 	surf_camera.update(sailing, swell.gradient, swell.velocity, controls, delta)
 	_update_camera(delta)
+
+
+func _npc_water(at: Vector2) -> bool:
+	var within_bounds := Broadwater.contains(at, 12.0) if real_coast else at.length_squared() < SAILING_RADIUS * SAILING_RADIUS
+	return within_bounds and Water.depth(at) > 0.30
+
+
+func _spawn_npc(npc: NPCSailor, index: int, distant: bool = false) -> void:
+	var wind := wind_settings.direction()
+	var base_angle := float(index) * 2.399963
+	var first_side := 1.0 if index % 2 == 0 else -1.0
+	var radii := [190.0, 250.0, 320.0, 140.0, 90.0] if distant else [45.0, 75.0, 110.0, 160.0, 220.0]
+	for radius in radii:
+		for i in range(16):
+			var direction := sailing.forward().rotated(base_angle + i * TAU / 16.0)
+			var at := sailing.position + direction * float(radius)
+			if not _npc_water(at):
+				continue
+			var separated := true
+			for other in other_sailors:
+				if other != npc and other.spawned and other.state.position.distance_squared_to(at) < 18.0 * 18.0:
+					separated = false
+					break
+			if not separated:
+				continue
+			for side in [first_side, -first_side]:
+				var heading := wind.rotated(deg_to_rad(float(side) * 115.0))
+				if _npc_water(at + heading * 12.0) and _npc_water(at + heading * 30.0):
+					npc.spawn_at(at, heading, wind, wind_settings.speed_mps(), time)
+					npc.illuminate(landscape.water_light)
+					return
+	npc.spawned = false
+	npc.rider.spray.emitting = false
+	npc.hide()
+
+
+func _refresh_npc_count() -> void:
+	while other_sailors.size() > controls.other_sailors:
+		var npc: NPCSailor = other_sailors.pop_back()
+		remove_child(npc)
+		npc.queue_free()
+	while other_sailors.size() < controls.other_sailors:
+		var npc := NPCSailor.new()
+		var index := other_sailors.size()
+		npc.name = "OtherSailor%d" % (index + 1)
+		npc.configure(index, controls.rig_colour)
+		add_child(npc)
+		other_sailors.append(npc)
+		_spawn_npc(npc, index)
+
+
+func _relocate_npcs() -> void:
+	for npc in other_sailors:
+		npc.spawned = false
+		npc.hide()
+	_refresh_npc_count()
+	for index in range(other_sailors.size()):
+		if not other_sailors[index].spawned:
+			_spawn_npc(other_sailors[index], index)
+
+
+func _update_npcs(delta: float) -> void:
+	npc_retry_time -= delta
+	var reposition := npc_retry_time <= 0.0
+	if reposition:
+		npc_retry_time = 2.0
+	var wind := wind_settings.direction()
+	for index in range(other_sailors.size()):
+		var npc := other_sailors[index]
+		# Keep company in the general area during long sessions. Relocate
+		# only after a sailor has left the nearby sailing area.
+		if reposition and (not npc.spawned or npc.state.position.distance_squared_to(sailing.position) > 750.0 * 750.0):
+			_spawn_npc(npc, index, true)
+		if npc.spawned:
+			npc.state.apply_current(tide_settings.velocity_at(npc.state.position, Water.depth(npc.state.position)))
+			npc.sail(delta, time, wind, wind_field.sample(npc.state.position, time), _npc_water, sailing.position, sailing.surf_effect_multiplier)
 
 
 func _check_barrel() -> void:
@@ -236,6 +328,8 @@ func _change_location(index: int) -> void:
 	real_coast = index > 0
 	Water.seabed.set_location(index)
 	wind_settings.set_location(index)
+	tide_settings.set_location(index)
+	Water.reset_tidal_flow(time)
 	wind_field.configure(wind_settings)
 	swell_settings.set_location(index)
 	sailing.set_wind_from(wind_settings.direction())
@@ -255,7 +349,7 @@ func _try_wave_jump(wave_time: float) -> bool:
 	# Follow the relative motion of the actual ramp through time. Sampling
 	# across about a board length filters out the tiny visual wind ripples.
 	var interval := clampf(1.5 / sailing.speed, 0.09, 0.23)
-	var travel := sailing.forward() * sailing.speed * interval
+	var travel := sailing.ground_velocity() * interval
 	var center := Water.swell_height(sailing.position, wave_time)
 	var behind := Water.swell_height(sailing.position - travel, wave_time - interval)
 	var ahead := Water.swell_height(sailing.position + travel, wave_time + interval)
@@ -283,9 +377,17 @@ func _refresh_sun() -> void:
 	var illumination := landscape.water_light
 	wake.foam_material.albedo_color = illumination
 	wave_breakers.set_illumination(illumination)
+	for npc in other_sailors:
+		npc.illuminate(illumination)
 	var spray_mesh := rider.spray.mesh as PrimitiveMesh
 	var spray_material := spray_mesh.material as StandardMaterial3D
 	spray_material.albedo_color = Color("d9f9f3") * illumination
+
+
+func _refresh_tide() -> void:
+	var current := tide_settings.velocity_at(sailing.position, Water.depth(sailing.position))
+	sailing.apply_current(current)
+	Water.set_tidal_flow(current, time)
 
 
 func _refresh_wind() -> void:
@@ -298,6 +400,7 @@ func _refresh_wind() -> void:
 	else:
 		sailing.apply_local_wind(wind_field.sample(sailing.position, time))
 		wind_field.apply_material(landscape.ocean_material)
+	hud.wind_shelter = wind_field.shelter_at(sailing.position)
 	ambient_audio.update_state(sailing)
 
 
@@ -362,10 +465,10 @@ func _update_camera(delta: float, snap: bool = false) -> void:
 	var target := rider.position + look_offset * camera_zoom
 	var blend := 1.0 if snap else 1.0 - exp(-delta * 5.0)
 	camera.position = camera.position.lerp(destination, blend)
-	if surf_blend > 0.0:
-		# Maintain a clear viewpoint above the moving sea throughout an orbit.
-		var water_height := Water.height(Vector2(camera.position.x, camera.position.z), time)
-		camera.position.y = maxf(camera.position.y, water_height + 0.55)
+	# Large crest faces can overtake either camera view. Keep the lens
+	# above the actual water even when the chase camera is zoomed in.
+	var water_height := Water.height(Vector2(camera.position.x, camera.position.z), time)
+	camera.position.y = maxf(camera.position.y, water_height + 0.55)
 	camera_target = camera_target.lerp(target, blend)
 	camera.fov = lerpf(camera.fov, desired_fov, 1.0 if snap else 1.0 - exp(-delta * 3.6))
 	camera.look_at(camera_target, Vector3.UP)
@@ -391,6 +494,8 @@ func _reset() -> void:
 			# The park lies on the western shore; launch the beam reach east.
 			sailing.heading = wrapf(sailing.heading + PI, -PI, PI)
 			sailing.set_wind_from(sailing.wind_from)
+	_refresh_tide()
+	landscape.animate(time)
 	landscape.follow_ocean(sailing.position)
 	ambient_audio.update_state(sailing)
 	keyboard_trim = 0.0
@@ -401,3 +506,4 @@ func _reset() -> void:
 	rider.contact_bounce = 0.0
 	rider.animate(sailing, time, 1.0)
 	_update_camera(0.0, true)
+	_relocate_npcs()

@@ -22,6 +22,15 @@ uniform vec2 gust_period = vec2(1.0);
 uniform float gust_time_scale = 0.0;
 uniform vec2 gust_amounts = vec2(0.0);
 uniform float gust_mean_knots = 17.0;
+uniform bool wind_shadows_enabled = false;
+uniform sampler2D wind_shadow_field : filter_linear, repeat_disable;
+uniform float wind_shadow_strength = 0.85;
+uniform vec2 wind_shadow_center;
+uniform vec2 wind_shadow_flow;
+uniform vec2 wind_shadow_across;
+uniform float wind_shadow_extent;
+uniform float wind_shadow_grid_step;
+uniform float wind_shadow_grid_size;
 
 float whitecap_wind_factor(float knots) {
 	return smoothstep(7.0, 17.0, knots) + 0.45 * smoothstep(17.0, 30.0, knots);
@@ -29,6 +38,9 @@ float whitecap_wind_factor(float knots) {
 uniform vec3 sun_direction = vec3(-0.39, 0.74, 0.54);
 uniform float sun_strength = 1.0;
 uniform float crest_mesh_time = 0.0;
+uniform vec2 ocean_grid_center = vec2(0.0);
+uniform float ocean_detail_half_width = 160.0;
+uniform float ocean_outer_spacing = 8.86;
 uniform vec3 sun_tint = vec3(1.0, 0.93, 0.75);
 uniform vec3 water_light = vec3(1.0);
 uniform vec3 sky_reflection_top = vec3(0.30, 0.57, 0.78);
@@ -66,10 +78,6 @@ void vertex() {
 			barrel_depression(point + vec2(0.0, 0.3)) - barrel_depression(point - vec2(0.0, 0.3))) / 0.6;
 	}
 	vec4 coast = coastal_sample(point);
-	if (crest_surface < 0.5) {
-		VERTEX.y += surface_elevation(point, coast);
-	}
-	sea_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	// Coastal-field gradients change on the 3 m seabed grid. Interpolate
 	// them across the dense surface mesh, rather than fetching four depth
 	// samples again for every rendered pixel.
@@ -80,6 +88,15 @@ void vertex() {
 	coast_delay_gradient = vec2(x_plus.x - x_minus.x, z_plus.x - z_minus.x) / 0.2;
 	coast_gain_gradient = vec2(coastal_gain(x_plus) - coastal_gain(x_minus), coastal_gain(z_plus) - coastal_gain(z_minus)) / 0.2;
 	coast_depth_gradient = vec2(x_plus.z - x_minus.z, z_plus.z - z_minus.z) / 0.2;
+	if (crest_surface < 0.5) {
+		vec2 from_center = abs(point - ocean_grid_center);
+		float distance_to_grid_center = max(from_center.x, from_center.y);
+		float coarse_blend = smoothstep(ocean_detail_half_width * 0.60, ocean_detail_half_width, distance_to_grid_center);
+		float horizon_blend = smoothstep(550.0, 780.0, distance_to_grid_center);
+		float grid_spacing = mix(ocean_outer_spacing * coarse_blend, 125.0, horizon_blend);
+		VERTEX.y += surface_elevation_filtered(point, coast, coast_delay_gradient, grid_spacing);
+	}
+	sea_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
 void fragment() {
@@ -97,12 +114,22 @@ void fragment() {
 		vec2 gust_uv = vec2(dot(p, wind_flow), dot(p, across_wind)) / gust_period - vec2(wave_time * gust_time_scale, 0.0);
 		vec2 patch_wind = texture(gust_field, gust_uv).rg;
 		local_wind_ratio += gust_amounts.x * patch_wind.x - gust_amounts.y * patch_wind.y * (1.0 - patch_wind.x);
-		local_whitecaps = clamp(whitecap_activity * whitecap_wind_factor(gust_mean_knots * local_wind_ratio) /
-			max(whitecap_wind_factor(gust_mean_knots), 0.001), 0.0, 2.5);
 	}
+	if (wind_shadows_enabled) {
+		vec2 offset = p - wind_shadow_center;
+		vec2 grid = (vec2(dot(offset, wind_shadow_across), dot(offset, wind_shadow_flow)) + vec2(wind_shadow_extent)) / wind_shadow_grid_step;
+		if (all(greaterThanEqual(grid, vec2(0.0))) && all(lessThan(grid, vec2(wind_shadow_grid_size - 1.0)))) {
+			float shelter = texture(wind_shadow_field, (grid + vec2(0.5)) / wind_shadow_grid_size).r;
+			local_wind_ratio *= 1.0 - shelter * wind_shadow_strength;
+		}
+	}
+	local_whitecaps = clamp(whitecap_activity * whitecap_wind_factor(gust_mean_knots * local_wind_ratio) /
+		max(whitecap_wind_factor(gust_mean_knots), 0.001), 0.0, 2.5);
 
 	vec4 coast = coastal_sample(p);
-	float gain = coastal_gain(coast);
+	float lost_energy = broken_energy(p);
+	float wave_amplitude = sqrt(max(0.0, 1.0 - lost_energy));
+	float gain = coastal_gain(coast) * wave_amplitude;
 	float chop_gain = smoothstep(0.0, 0.6, coast.z);
 	vec2 delay_gradient = coast_delay_gradient;
 	vec2 gain_gradient = coast_gain_gradient;
@@ -111,7 +138,7 @@ void fragment() {
 	vec3 shallow = vec3(0.17, 0.71, 0.57);
 	vec3 deep = vec3(0.023, 0.31, 0.49);
 	vec3 water_color = mix(shallow, deep, depth);
-	vec2 wave_point = wave_coordinates(p);
+	vec2 wave_point = wave_coordinates(p - tidal_displacement);
 	vec3 to_camera = normalize(CAMERA_POSITION_WORLD - sea_position);
 	float distance_to_camera = distance(CAMERA_POSITION_WORLD, sea_position);
 	float detail_fade = 1.0 - smoothstep(65.0, 180.0, distance_to_camera);
@@ -129,16 +156,20 @@ void fragment() {
 		vec4 wave = wave_vectors[i];
 		vec4 shape = wave_shapes[i];
 		float phase = component_phase(p, wave, shape, coast.x);
-		float amplitude = shape.x * mix(chop_gain, gain, shape.w);
+		float current_gain = tidal_wave_gain(wave);
+		float amplitude = shape.x * current_gain * mix(chop_gain, gain, shape.w);
 		vec2 direction = wave.xy + delay_gradient * shape.w;
 		float sine = sin(phase);
 		float cosine = cos(phase);
-		float elevation = amplitude * wave_profile(sine, shape.z);
-		float slope = amplitude * wave.z * cosine * (1.0 + 4.0 * shape.z * sine);
-		float curvature = amplitude * wave.z * wave.z * dot(direction, direction) * (sine - 4.0 * shape.z * (1.0 - 2.0 * sine * sine));
+		vec2 extras = swell_profile_extras * shape.w;
+		float profile = wave_profile(sine, cosine, shape.z, extras);
+		float elevation = amplitude * profile;
+		float slope = amplitude * wave.z * (cosine * (1.0 + 4.0 * shape.z * sine + extras.x * (12.0 * sine * sine - 3.0)) + 2.0 * extras.y * (cosine * cosine - sine * sine));
+		float curvature = amplitude * wave.z * wave.z * dot(direction, direction) *
+			(sine - 4.0 * shape.z * (cosine * cosine - sine * sine) + 9.0 * extras.x * (4.0 * sine * sine * sine - 3.0 * sine) + 8.0 * extras.y * sine * cosine);
 		swell_height += elevation * shape.w;
 		chop_height += elevation * (1.0 - shape.w);
-		swell_gradient += (direction * slope + gain_gradient * shape.x * wave_profile(sine, shape.z)) * shape.w;
+		swell_gradient += (direction * slope + gain_gradient * wave_amplitude * shape.x * current_gain * profile) * shape.w;
 		chop_gradient += direction * slope * (1.0 - shape.w);
 		swell_curvature += curvature * shape.w;
 		chop_curvature += curvature * (1.0 - shape.w);
@@ -193,8 +224,9 @@ void fragment() {
 		vec3 crest_cross = normalize(cross(loft_normal, crest_tangent));
 		crest_tangent = normalize(cross(crest_cross, loft_normal));
 		float swirls = value_noise(crest_texture_point * vec2(2.0, 3.0) + vec2(0.0, -wave_time * 0.5));
-		lip_detail = value_noise(crest_texture_point * vec2(8.5, 12.0) + vec2(wave_time * 0.3, -wave_time * 1.8));
-		lip_froth = value_noise(crest_texture_point * vec2(19.0, 24.0) + vec2(-wave_time * 0.5, wave_time * 2.5));
+		vec3 lip_texture = texture(whitewater_pattern, (crest_texture_point + vec2(wave_time * 0.09, -wave_time * 0.21)) * vec2(0.18, 0.24)).rgb;
+		lip_detail = lip_texture.r;
+		lip_froth = mix(lip_texture.g, lip_texture.b, 0.25);
 		float micro = fine_fade * (0.009 + 0.015 * COLOR.b);
 		rippled_normal = normalize(rippled_normal + micro * (
 			crest_tangent * cos(crest_texture_point.x * 8.9 + swirls * 4.3) +
@@ -240,9 +272,14 @@ void fragment() {
 	float crest_width = clamp(fwidth(swell_height) * 0.6, 0.008, 0.09);
 	float crest_line = 1.0 - smoothstep(0.035, 0.14 + crest_width, abs(front_slope));
 	vec2 foam_point = wave_point - vec2(0.0, wave_time * 0.85);
-	float patch = smoothstep(0.29, 0.63, value_noise(foam_point * vec2(0.23, 0.32)));
-	float bubbles = value_noise(foam_point * vec2(3.4, 2.3));
-	float bubble_detail = mix(0.90, 0.65 + 0.35 * smoothstep(0.28, 0.70, bubbles), detail_fade);
+	// Smooth, domain-warped coverage controls the large patches. The
+	// independent, much finer cellular texture breaks the edges into foam
+	// filaments and holes. Mipmaps blend these naturally in the distance.
+	vec3 swell_foam_texture = texture(whitewater_pattern, foam_point * vec2(0.037, 0.050)).rgb;
+	vec3 foam_detail = texture(whitewater_pattern, foam_point * vec2(0.33, 0.43) + vec2(0.37, 0.19)).rgb;
+	float patch = smoothstep(0.28, 0.64, swell_foam_texture.r + (foam_detail.b - 0.5) * 0.14);
+	float bubbles = foam_detail.g;
+	float bubble_detail = mix(0.87, mix(0.47, 1.0, smoothstep(0.10, 0.78, bubbles * 0.73 + foam_detail.b * 0.42)), fine_fade);
 	float foam_core = high_crest * steep_crest * crest_line * patch * bubble_detail;
 	float foam_trail = high_crest * smoothstep(0.025, 0.12, swell_curvature) * smoothstep(0.045, 0.17, front_slope);
 	foam_trail *= smoothstep(0.43, 0.81, bubbles) * patch * 0.48;
@@ -253,9 +290,9 @@ void fragment() {
 	float cap_gain = clamp(0.35 + local_whitecaps * 0.85, 0.0, 1.0) *
 		smoothstep(0.0, 0.12, local_whitecaps);
 	vec2 chop_foam_point = wave_point - vec2(0.0, wave_time * 1.20);
-	float patch_shape = value_noise(chop_foam_point * vec2(0.65, 0.62)) * 0.75 +
-		value_noise(chop_foam_point * vec2(2.1, 2.7)) * 0.25;
-	float cap_patch = smoothstep(threshold, threshold + 0.16, patch_shape);
+	vec3 chop_foam_texture = texture(whitewater_pattern, chop_foam_point * vec2(0.093, 0.13)).rgb;
+	float patch_shape = chop_foam_texture.r + (chop_foam_texture.b - 0.5) * 0.19 + (chop_foam_texture.g - 0.35) * 0.10;
+	float cap_patch = smoothstep(threshold - 0.025, threshold + 0.13, patch_shape);
 	float chop_face = -dot(chop_gradient, wind_flow);
 	float cap_ridge = 1.0 - smoothstep(0.025, 0.095, abs(chop_face));
 	float cap_height = smoothstep(0.012, 0.058, chop_height);
@@ -270,26 +307,26 @@ void fragment() {
 	// Their phase is the same one used by the surface normal, rather than
 	// a stationary white noise texture pasted onto the water.
 	vec2 ripple_foam_point = wave_point - vec2(0.0, wave_time * 0.9) + vec2(warp - 0.5, fine_warp - 0.5) * 0.85;
-	float ripple_patch_shape = value_noise(ripple_foam_point * vec2(1.2, 1.25)) * 0.74 +
-		value_noise(ripple_foam_point * vec2(4.8, 5.1)) * 0.26;
-	float ripple_patch = smoothstep(threshold + 0.04, threshold + 0.20, ripple_patch_shape);
-	float secondary_patch = smoothstep(threshold + 0.12, threshold + 0.27,
-		value_noise(ripple_foam_point * vec2(1.65, 1.8) + vec2(31.0, 12.0)));
+	vec3 ripple_foam_texture = texture(whitewater_pattern, ripple_foam_point * vec2(0.19, 0.27) + vec2(0.14, 0.56)).rgb;
+	float ripple_patch_shape = ripple_foam_texture.r + (ripple_foam_texture.b - 0.5) * 0.22;
+	float ripple_patch = smoothstep(threshold + 0.02, threshold + 0.17, ripple_patch_shape);
+	float secondary_patch = smoothstep(threshold + 0.09, threshold + 0.24,
+		texture(whitewater_pattern, ripple_foam_point * vec2(0.24, 0.32) + vec2(0.72, 0.31)).r);
 	float little_caps = smoothstep(0.84, 0.99, sin(ripple_phase + (fine_warp - 0.5) * 0.60)) * ripple_patch;
 	float tiny_caps = smoothstep(0.91, 0.997, sin(secondary_phase)) * secondary_patch * 0.70;
 	float ripple_cap_fade = 1.0 - smoothstep(95.0, 285.0, distance_to_camera);
 	float ripple_foam = max(little_caps, tiny_caps) * 0.88 * ripple_cap_fade;
 	chop_foam = clamp(max(chop_foam, ripple_foam) * cap_gain *
-		mix(0.82, 1.0, bubble_detail), 0.0, 0.99);
-	float shore_noise = value_noise(p * 0.62 + vec2(0.0, -wave_time * 0.25));
+		mix(0.45, 1.0, bubble_detail), 0.0, 0.99);
+	float shore_noise = texture(whitewater_pattern, (p + vec2(0.0, -wave_time * 0.25)) * 0.09).r;
 	float foam_band = 1.0 - smoothstep(0.035, 0.18, abs(coast.z + swell_height + chop_height - 0.035));
-	float shore_foam = foam_band * (0.30 + 0.62 * smoothstep(0.30, 0.75, shore_noise));
+	float shore_foam = foam_band * (0.30 + 0.62 * smoothstep(0.30, 0.75, shore_noise)) * bubble_detail;
 	// Depth-limited peeling foam follows the actual moving wavefront as it
 	// intersects the reef. The deeper shoulder stays green and unbroken.
-	float breaking = smoothstep(0.55, 0.9, 2.0 * raw_swell / max(coast.z, 0.1));
+	float breaking = depth_break_factor(2.0 * raw_swell / max(coast.z, 0.1));
 	float foamy_face = max(crest_line, smoothstep(0.015, 0.16, raw_front_slope) * 0.95);
 	float reef_foam = clamp(shore_breakers * breaking * smoothstep(0.10, 0.32, raw_swell) *
-		foamy_face * mix(0.82, 1.0, bubble_detail), 0.0, 1.0);
+		foamy_face * mix(0.45, 1.0, bubble_detail), 0.0, 1.0);
 	// The newly exposed face inside a barrel remains mostly green water.
 	float barrel_clear = 1.0 - 0.80 * smoothstep(0.02, 0.35, depression);
 	float foam = max(max(foam_core, foam_trail) * barrel_clear, max(max(chop_foam, shore_foam), reef_foam * barrel_clear));
@@ -306,6 +343,10 @@ void fragment() {
 		broken_foam *= mix(0.30, 0.93, aeration);
 		foam = max(foam * (1.0 - COLOR.r * 0.89) * 0.52, broken_foam);
 	}
+	// Spent wave energy appears as a turbulent whitewater patch on the
+	// collapsed surface, travelling with the broken crest.
+	float spent_foam = lost_energy * smoothstep(0.20, 0.72, swell_foam_texture.g * 0.55 + foam_detail.r * 0.55);
+	foam = max(foam, spent_foam * 0.90);
 	color = mix(color, vec3(0.94, 0.99, 0.98), clamp(foam, 0.0, 1.0));
 	// Keep the procedural water lighting, with part of its colour supplied
 	// by the shadowed sun so the moving rig and rider cast onto the waves.

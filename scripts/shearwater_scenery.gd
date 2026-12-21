@@ -97,7 +97,7 @@ func _road_triangle(surface: SurfaceTool, a: Vector2, b: Vector2, c: Vector2) ->
 	var ab := a.distance_squared_to(b)
 	var bc := b.distance_squared_to(c)
 	var ca := c.distance_squared_to(a)
-	if maxf(ab, maxf(bc, ca)) > 400.0:
+	if maxf(ab, maxf(bc, ca)) > 1600.0:
 		if ab >= bc and ab >= ca:
 			var midpoint := (a + b) * 0.5
 			_road_triangle(surface, a, midpoint, c)
@@ -152,12 +152,12 @@ func _tree_meshes() -> Array[Mesh]:
 	trunk.top_radius = 0.16
 	trunk.bottom_radius = 0.28
 	trunk.height = 1.0
-	trunk.radial_segments = 5
+	trunk.radial_segments = 4
 	var crown := SphereMesh.new()
 	crown.radius = 0.5
 	crown.height = 1.0
-	crown.radial_segments = 7
-	crown.rings = 3
+	crown.radial_segments = 5
+	crown.rings = 2
 	return [trunk, crown]
 
 
@@ -169,15 +169,15 @@ func _build_mangroves() -> void:
 	var foliage := [Color("315f42"), Color("3d774b"), Color("4b8653"), Color("57975b")]
 	# Dense, overlapping low crowns on the actual intertidal island surface.
 	# The slightly submerged fringe represents mangroves rooted in tidal mud.
-	for z in range(int(CRAB_ISLAND.position.y), int(CRAB_ISLAND.end.y), 9):
-		for x in range(int(CRAB_ISLAND.position.x), int(CRAB_ISLAND.end.x), 9):
+	for z in range(int(CRAB_ISLAND.position.y), int(CRAB_ISLAND.end.y), 12):
+		for x in range(int(CRAB_ISLAND.position.x), int(CRAB_ISLAND.end.x), 12):
 			var at := Vector2(x, z) + Vector2(random.randf_range(-3.5, 3.5), random.randf_range(-3.5, 3.5))
 			var height := Terrain.elevation(at)
 			if height < -0.28 or height > 2.0:
 				continue
 			var ground := Vector3(at.x, _ground(at), at.y)
 			var trunk_height := random.randf_range(2.0, 3.8)
-			var spread := random.randf_range(7.0, 11.0)
+			var spread := random.randf_range(10.0, 15.0)
 			trunks.append(Transform3D(Basis.from_scale(Vector3(1.4, trunk_height, 1.4)), ground + Vector3.UP * trunk_height * 0.5))
 			crowns.append(Transform3D(Basis.from_scale(Vector3(spread, spread * 0.48, spread * 0.92)), ground + Vector3.UP * (trunk_height + 0.6)))
 			trunk_colours.append(Color("80694a"))
@@ -194,8 +194,8 @@ func _build_stradbroke_trees() -> void:
 	var trunk_colours: Array[Color] = []
 	var crown_colours: Array[Color] = []
 	var foliage := [Color("47794b"), Color("638d55"), Color("72995e"), Color("3f714c")]
-	for z in range(int(STRADBROKE.position.y), int(STRADBROKE.end.y), 18):
-		for x in range(int(STRADBROKE.position.x), int(STRADBROKE.end.x), 18):
+	for z in range(int(STRADBROKE.position.y), int(STRADBROKE.end.y), 25):
+		for x in range(int(STRADBROKE.position.x), int(STRADBROKE.end.x), 25):
 			var at := Vector2(x, z) + Vector2(random.randf_range(-8, 8), random.randf_range(-8, 8))
 			var height := Terrain.elevation(at)
 			# Preserve both sandy beaches and the wind-blown low dune edges.
@@ -206,7 +206,7 @@ func _build_stradbroke_trees() -> void:
 				continue
 			var ground := Vector3(at.x, _ground(at), at.y)
 			var tree_height := random.randf_range(4.5, 9.0)
-			var spread := random.randf_range(7.0, 14.0)
+			var spread := random.randf_range(10.0, 18.0)
 			trunks.append(Transform3D(Basis.from_scale(Vector3(1.5, tree_height, 1.5)), ground + Vector3.UP * tree_height * 0.5))
 			crowns.append(Transform3D(Basis.from_scale(Vector3(spread, spread * 0.8, spread)), ground + Vector3.UP * tree_height))
 			trunk_colours.append(Color("947d59"))

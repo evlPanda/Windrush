@@ -1,5 +1,8 @@
 extends RefCounted
 
+const DEFAULT_OTHER_SAILORS := 4
+const MAX_OTHER_SAILORS := 12
+
 const PATH := "user://windrush_controls.cfg"
 const DEFAULT_KEYS := {
 	"steer_left": KEY_LEFT,
@@ -79,6 +82,8 @@ var keys: Dictionary = DEFAULT_KEYS.duplicate()
 var steer_axis := JOY_AXIS_LEFT_X
 var trim_axis := JOY_AXIS_TRIGGER_RIGHT
 var auto_trim_enabled := false
+var other_sailors := DEFAULT_OTHER_SAILORS
+var render_scale := 1.0
 var surf_camera_enabled := true
 var surf_camera_values: Dictionary = default_surf_camera_values()
 var preference_path := PATH
@@ -95,6 +100,15 @@ func set_surf_camera_value(key: String, value: float) -> void:
 	if SURF_CAMERA_OPTIONS.has(key) and is_finite(value):
 		var option: Dictionary = SURF_CAMERA_OPTIONS[key]
 		surf_camera_values[key] = clampf(value, option.min, option.max)
+
+
+func set_other_sailors(count: int) -> void:
+	other_sailors = clampi(count, 0, MAX_OTHER_SAILORS)
+
+
+func set_render_scale(value: float) -> void:
+	if is_finite(value):
+		render_scale = clampf(value, 0.5, 1.0)
 
 
 func restore_surf_camera_defaults() -> void:
@@ -183,6 +197,8 @@ func load_preferences(path: String = "") -> void:
 	restore_rider_defaults()
 	restore_rig_defaults()
 	restore_surf_camera_defaults()
+	other_sailors = DEFAULT_OTHER_SAILORS
+	render_scale = 1.0
 	var config := ConfigFile.new()
 	if config.load(preference_path if path.is_empty() else path) == OK:
 		_prepare_zoom_bindings(config)
@@ -196,6 +212,8 @@ func load_preferences(path: String = "") -> void:
 				continue
 			assign_key(action, code)
 		auto_trim_enabled = bool(config.get_value("gameplay", "auto_trim", false))
+		set_other_sailors(int(config.get_value("gameplay", "other_sailors", DEFAULT_OTHER_SAILORS)))
+		set_render_scale(float(config.get_value("graphics", "render_scale", 1.0)))
 		surf_camera_enabled = bool(config.get_value("surf_camera", "enabled", true))
 		for key in SURF_CAMERA_OPTIONS:
 			var value: Variant = config.get_value("surf_camera", key, SURF_CAMERA_OPTIONS[key].default)
@@ -246,6 +264,8 @@ func save_preferences(path: String = "") -> Error:
 	config.set_value("gamepad", "steer_axis", steer_axis)
 	config.set_value("gamepad", "trim_axis", trim_axis)
 	config.set_value("gameplay", "auto_trim", auto_trim_enabled)
+	config.set_value("gameplay", "other_sailors", other_sailors)
+	config.set_value("graphics", "render_scale", render_scale)
 	config.set_value("surf_camera", "enabled", surf_camera_enabled)
 	for key in surf_camera_values:
 		config.set_value("surf_camera", key, surf_camera_values[key])

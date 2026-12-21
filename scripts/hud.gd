@@ -14,6 +14,7 @@ var location := "W I N D R U S H"
 var state: Sailing
 var controls: Settings
 var wind_settings: WindSettings
+var wind_shelter := 0.0
 var paused := false
 var controller := false
 var font := ThemeDB.fallback_font
@@ -49,7 +50,7 @@ func _draw() -> void:
 	var speed_rect := Rect2(left, top, 226, 119 if detail.is_empty() else 143)
 	_panel(speed_rect)
 	_text(Vector2(left + 16, top + 24), location, 14 if location != "W I N D R U S H" else 15, AQUA)
-	_text(Vector2(left + 14, top + 76), "%04.1f" % (state.speed * Sailing.KNOTS_PER_MPS), 47)
+	_text(Vector2(left + 14, top + 76), "%04.1f" % (state.ground_velocity().length() * Sailing.KNOTS_PER_MPS), 47)
 	_text(Vector2(left + 151, top + 75), "kn", 20, MUTED)
 	var mode_color := GOLD if state.airborne or state.planing_pop_time > 0.0 else (AQUA if state.planing else MUTED)
 	_text(Vector2(left + 16, top + 102), mode, 19, mode_color)
@@ -61,6 +62,7 @@ func _draw() -> void:
 	if not detail.is_empty():
 		_text(Vector2(left + 16, top + 127), detail, 15, status_color)
 	_draw_wind()
+	_draw_current()
 	_draw_trim()
 	_draw_controls()
 	if not paused and state.wipeout_time > 0.0:
@@ -74,7 +76,9 @@ func _draw_wind() -> void:
 	var rect := Rect2(size.x - 271, 23, 245, 140)
 	_panel(rect)
 	_text(rect.position + Vector2(15, 24), "WIND FROM", 14, MUTED)
-	if wind_settings != null and wind_settings.gusts_enabled:
+	if wind_shelter >= 0.08:
+		_text(rect.position + Vector2(127, 24), "LEE −%.0f%%" % (wind_shelter * 100.0), 13, MUTED)
+	elif wind_settings != null and wind_settings.gusts_enabled:
 		var change := state.wind_speed * Sailing.KNOTS_PER_MPS - wind_settings.speed_knots
 		if change >= 1.0:
 			_text(rect.position + Vector2(127, 24), "GUST +%.0f kn" % change, 13, GOLD)
@@ -89,7 +93,7 @@ func _draw_wind() -> void:
 	if state.apparent_wind_speed > 0.05:
 		_draw_wind_arrow(center, apparent_direction.normalized(), 25.0, GOLD)
 	_text(rect.position + Vector2(108, 48), "TRUE", 13, AQUA)
-	_text(rect.position + Vector2(108, 70), "%0.0f kn  ·  %0.0f°" % [state.wind_speed * Sailing.KNOTS_PER_MPS, state.point_of_sail], 19)
+	_text(rect.position + Vector2(108, 70), "%0.0f kn  ·  %0.0f°" % [state.wind_speed * Sailing.KNOTS_PER_MPS, rad_to_deg(acos(clampf(state.forward().dot(state.wind_from), -1.0, 1.0)))], 19)
 	_text(rect.position + Vector2(108, 94), "APPARENT", 13, GOLD)
 	var angle := "%0.0f°" % state.apparent_wind_angle if state.apparent_wind_speed > 0.05 else "—"
 	_text(rect.position + Vector2(108, 116), "%0.0f kn  ·  %s" % [state.apparent_wind_speed * Sailing.KNOTS_PER_MPS, angle], 19)
@@ -99,6 +103,20 @@ func _draw_wind_arrow(center: Vector2, direction: Vector2, length: float, color:
 	var perpendicular := Vector2(-direction.y, direction.x)
 	draw_line(center, center + direction * (length - 10.0), color, 3.5, true)
 	draw_colored_polygon(PackedVector2Array([center + direction * length, center + direction * (length - 13.0) + perpendicular * 6.0, center + direction * (length - 13.0) - perpendicular * 6.0]), color)
+
+
+func _draw_current() -> void:
+	var knots := state.water_current.length() * Sailing.KNOTS_PER_MPS
+	if knots < 0.05:
+		return
+	var rect := Rect2(size.x - 271, 172, 245, 63)
+	_panel(rect)
+	var headings := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+	var bearing := fposmod(rad_to_deg(atan2(state.water_current.x, -state.water_current.y)), 360.0)
+	var compass: String = headings[posmod(roundi(bearing / 45.0), 8)]
+	_text(rect.position + Vector2(15, 23), "TIDAL FLOW", 14, AQUA)
+	_text(rect.position + Vector2(127, 23), "%.1f kn %s" % [knots, compass], 15)
+	_text(rect.position + Vector2(15, 45), "Through water %.1f kn" % (state.speed * Sailing.KNOTS_PER_MPS), 15, MUTED)
 
 
 func _draw_trim() -> void:

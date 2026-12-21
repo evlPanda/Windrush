@@ -6,3 +6,6 @@ export_credentials.cfg
 releases/v*/
 .DS_Store
 Thumbs.db
+
+# Local graphical validation captures and logs.
+design/wave-review/

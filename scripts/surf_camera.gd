@@ -28,7 +28,7 @@ func riding_face(state: Sailing, gradient: Vector2, velocity: Vector2, options: 
 		return true
 	var travel := velocity.normalized()
 	var face_angle := rad_to_deg(atan(-gradient.dot(travel)))
-	var rider_travel := state.speed * state.forward().dot(travel)
+	var rider_travel := state.ground_velocity().dot(travel)
 	var mismatch := absf(rider_travel - velocity.length()) * Sailing.KNOTS_PER_MPS
 	# A crossing of the crest alone is not enough: the board must stay on
 	# the descending face and travel with it at a comparable speed.

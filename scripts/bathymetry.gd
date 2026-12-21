@@ -3,11 +3,19 @@ extends RefCounted
 
 const Broadwater = preload("res://scripts/broadwater_terrain.gd")
 
-const ISLANDS := [
+const BAY_ISLANDS := [
 	[Vector2(-166.0, -24.0), Vector2(67.0, 119.0), 0.3, 18.0],
 	[Vector2(169.0, -26.0), Vector2(65.0, 123.0), 1.9, 15.0],
 	[Vector2(0.0, -165.0), Vector2(166.0, 58.0), 2.7, 21.0],
 ]
+# Distinct, reachable offshore islands. Keep an open sailing lane directly
+# south of the bay and use narrower shelves than the inshore learning reef.
+const OFFSHORE_ISLANDS := [
+	[Vector2(-490.0, 270.0), Vector2(51.0, 75.0), 4.2, 12.0],
+	[Vector2(505.0, 230.0), Vector2(46.0, 36.0), 0.8, 9.0],
+	[Vector2(245.0, 540.0), Vector2(68.0, 48.0), 5.1, 16.0],
+]
+const ISLANDS := BAY_ISLANDS + OFFSHORE_ISLANDS
 const REEF_CENTER := Vector2(0.0, -8.0)
 const REEF_AXIS := Vector2(0.8, -0.6)
 const REEF_NORMAL := Vector2(0.6, 0.8)
@@ -15,10 +23,11 @@ const REEF_SEAWARD_WIDTH := 32.0
 const REEF_LAGOON_WIDTH := 18.0
 const OCEAN_DEPTH := 12.0
 const SHELF_GRADIENT := 0.035
+const OFFSHORE_SHELF_GRADIENT := 0.12
 const LAND_GRADIENT := 0.12
-const GRID_SIZE := 193
+const GRID_SIZE := 481
 const GRID_STEP := 3.0
-const EXTENT := 288.0
+const EXTENT := 720.0
 
 var real_coast := false
 var location_index := 0
@@ -40,7 +49,7 @@ static func island_shape(angle: float, phase: float) -> float:
 
 static func seabed_depth(at: Vector2) -> float:
 	var nearest_shore := INF
-	for island in ISLANDS:
+	for island in BAY_ISLANDS:
 		var center: Vector2 = island[0]
 		var radius: Vector2 = island[1]
 		var radial := (at - center) / radius
@@ -68,7 +77,22 @@ static func seabed_depth(at: Vector2) -> float:
 	var width := REEF_SEAWARD_WIDTH if cross >= 0.0 else REEF_LAGOON_WIDTH
 	var bank := shoulder * (1.0 - smoothstep(3.0, width, absf(cross)))
 	var crest_depth := lerpf(0.9, 1.8, smoothstep(-40.0, 40.0, along))
-	return lerpf(depth, minf(depth, crest_depth), bank)
+	depth = lerpf(depth, minf(depth, crest_depth), bank)
+	for island in OFFSHORE_ISLANDS:
+		var center: Vector2 = island[0]
+		var radius: Vector2 = island[1]
+		var offset := at - center
+		# Beyond the island shelf the water is already full ocean depth.
+		if offset.length_squared() > pow(maxf(radius.x, radius.y) * 1.12 + OCEAN_DEPTH / OFFSHORE_SHELF_GRADIENT, 2.0):
+			continue
+		var radial := offset / radius
+		var angle := radial.angle()
+		var edge := island_shape(angle, island[2]) * 0.985
+		var distance := (radial.length() - edge) * (Vector2(cos(angle), sin(angle)) * radius).length()
+		if distance < 0.0:
+			return distance * LAND_GRADIENT
+		depth = minf(depth, distance * OFFSHORE_SHELF_GRADIENT)
+	return depth
 
 
 func set_location(index: int) -> void:
@@ -150,7 +174,11 @@ func rebuild(direction: Vector2, wavelength: float, tidal_height: float) -> void
 			# Save unbroken shoaling gain; the shared surface applies the
 			# amplitude/depth limit using the currently selected swell height.
 			var edge := 1.0 - smoothstep(extent - (500.0 if real_coast else 48.0), extent, maxf(absf(x * grid_step - extent), absf(y * grid_step - extent)))
-			field[index] = (travel - y * grid_step) * edge
+			# Accumulated travel delay is a continuous phase coordinate.
+			# Fading its absolute value out at the boundary compresses or
+			# reverses wavefronts. The clamped samples beyond the field
+			# retain the exit phase while depth and amplitude blend offshore.
+			field[index] = travel - y * grid_step
 			field[index + 1] = lerpf(1.0, shoal, edge)
 			field[index + 2] = lerpf(OCEAN_DEPTH, depth, edge)
 			# Breaking dissipates energy along the incoming path. Retain a

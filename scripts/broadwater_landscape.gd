@@ -5,6 +5,7 @@ const Terrain = preload("res://scripts/broadwater_terrain.gd")
 const Geometry = preload("res://scripts/geometry.gd")
 const Water = preload("res://scripts/water_surface.gd")
 const CHUNK := 48
+const FAR_TERRAIN_STRIDE := 3
 const ShearwaterScenery = preload("res://scripts/shearwater_scenery.gd")
 
 var ground_material := StandardMaterial3D.new()
@@ -61,6 +62,7 @@ func _build_ground_chunk(start_x: int, start_z: int) -> void:
 	var normals := PackedVector3Array()
 	var colours := PackedColorArray()
 	var indices := PackedInt32Array()
+	var has_shore := false
 	vertices.resize(columns * rows)
 	normals.resize(vertices.size())
 	colours.resize(vertices.size())
@@ -69,6 +71,7 @@ func _build_ground_chunk(start_x: int, start_z: int) -> void:
 			var gx := start_x + x
 			var gz := start_z + z
 			var height := Terrain.elevation_at_grid(gx, gz)
+			has_shore = has_shore or (height >= -2.4 and height <= 2.0)
 			var at := Terrain.origin + Vector2(gx, gz) * Terrain.STEP
 			var slope_x := (Terrain.elevation_at_grid(gx + 1, gz) - Terrain.elevation_at_grid(gx - 1, gz)) / (2.0 * Terrain.STEP)
 			var slope_z := (Terrain.elevation_at_grid(gx, gz + 1) - Terrain.elevation_at_grid(gx, gz - 1)) / (2.0 * Terrain.STEP)
@@ -76,12 +79,20 @@ func _build_ground_chunk(start_x: int, start_z: int) -> void:
 			vertices[index] = Vector3(at.x, Water.SEA_LEVEL + height, at.y)
 			normals[index] = Vector3(-slope_x, 1.0, -slope_z).normalized()
 			colours[index] = _ground_colour(height, at)
-	for z in range(rows - 1):
-		for x in range(columns - 1):
-			var i := z * columns + x
-			if maxf(maxf(vertices[i].y, vertices[i + 1].y), maxf(vertices[i + columns].y, vertices[i + columns + 1].y)) < Water.SEA_LEVEL - 1.7:
-				continue
-			indices.append_array(PackedInt32Array([i, i + 1, i + columns, i + 1, i + columns + 1, i + columns]))
+	# Keep the coastal chunks at survey resolution. Inland chunks retain
+	# the original boundary vertices, so they meet neighbouring chunks exactly.
+	var stride := 1 if has_shore else FAR_TERRAIN_STRIDE
+	for z in range(0, rows - 1, stride):
+		for x in range(0, columns - 1, stride):
+			var end_x := mini(x + stride, columns - 1)
+			var end_z := mini(z + stride, rows - 1)
+			if stride == 1:
+				var i := z * columns + x
+				if maxf(maxf(vertices[i].y, vertices[i + 1].y), maxf(vertices[i + columns].y, vertices[i + columns + 1].y)) < Water.SEA_LEVEL - 1.7:
+					continue
+				indices.append_array(PackedInt32Array([i, i + 1, i + columns, i + 1, i + columns + 1, i + columns]))
+			else:
+				_append_inland_cell(indices, columns, rows, x, z, end_x, end_z)
 	if indices.is_empty():
 		return
 	var arrays := []
@@ -95,6 +106,42 @@ func _build_ground_chunk(start_x: int, start_z: int) -> void:
 	var instance := Geometry.add_mesh(self, mesh, ground_material)
 	instance.name = "TerrainChunk"
 	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _append_inland_cell(indices: PackedInt32Array, columns: int, rows: int, x: int, z: int, end_x: int, end_z: int) -> void:
+	var a := z * columns + x
+	var b := z * columns + end_x
+	var c := end_z * columns + x
+	var d := end_z * columns + end_x
+	if x > 0 and z > 0 and end_x < columns - 1 and end_z < rows - 1:
+		indices.append_array(PackedInt32Array([a, b, c, b, d, c]))
+		return
+	# Boundary fan uses all neighbouring edge samples, preserving seams.
+	var perimeter := PackedInt32Array([a])
+	for gx in range(x + 1, end_x):
+		if z == 0:
+			perimeter.append(z * columns + gx)
+	perimeter.append(b)
+	for gz in range(z + 1, end_z):
+		if end_x == columns - 1:
+			perimeter.append(gz * columns + end_x)
+	perimeter.append(d)
+	for gx in range(end_x - 1, x, -1):
+		if end_z == rows - 1:
+			perimeter.append(end_z * columns + gx)
+	perimeter.append(c)
+	for gz in range(end_z - 1, z, -1):
+		if x == 0:
+			perimeter.append(gz * columns + x)
+	if end_x - x < 2 or end_z - z < 2:
+		for gz in range(z, end_z):
+			for gx in range(x, end_x):
+				var i := gz * columns + gx
+				indices.append_array(PackedInt32Array([i, i + 1, i + columns, i + 1, i + columns + 1, i + columns]))
+		return
+	var center := (z + (end_z - z) / 2) * columns + x + (end_x - x) / 2
+	for i in range(perimeter.size()):
+		indices.append_array(PackedInt32Array([center, perimeter[i], perimeter[(i + 1) % perimeter.size()]]))
 
 
 func _build_coastal_town() -> void:
