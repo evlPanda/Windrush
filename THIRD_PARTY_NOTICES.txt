@@ -1,3 +1,17 @@
+GOLD COAST SHEARWATER STREET DATA
+City of Gold Coast, Road Segments, CC BY 3.0 Australia.
+https://researchdata.edu.au/road-segments/3802453
+https://creativecommons.org/licenses/by/3.0/au/
+The information is provided to assist in field investigations. All locations, dimensions and depths shown are to be confirmed on site.
+Adapted into street meshes and stylized residential scenery for the game.
+
+GOLD COAST BROADWATER TERRAIN
+City of Gold Coast, Gold Coast DTM (2024), CC BY 2.5 Australia.
+https://researchdata.edu.au/gold-coast-dtm/3801538
+https://creativecommons.org/licenses/by/2.5/au/
+Adapted into the Windrush elevation grid; missing and uniform water depths
+are modeled. Buildings and vegetation are stylized for gameplay.
+
 Windrush third-party notices
 
 Wind recordings used in the game are adapted from:

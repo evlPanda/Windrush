@@ -19,6 +19,7 @@ var foam_indices := PackedInt32Array()
 var foam_velocities := PackedVector2Array()
 var foam_mesh_time := -INF
 var foam_revision := -1
+var barrel_revision := -1
 var material := ShaderMaterial.new()
 var curl_surface := ArrayMesh.new()
 var curl_mesh := MeshInstance3D.new()
@@ -39,7 +40,9 @@ func _ready() -> void:
 	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	extra_cull_margin = 8.0
 	curl_mesh.mesh = curl_surface
-	curl_material.shader = preload("res://shaders/breaking_lip.gdshader")
+	if curl_material.shader == null:
+		curl_material.shader = preload("res://shaders/ocean.gdshader")
+		Water.configure_surface_material(curl_material)
 	curl_mesh.material_override = curl_material
 	curl_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(curl_mesh)
@@ -75,6 +78,14 @@ func _build_sprays() -> void:
 		sprays.append(spray)
 
 
+func set_illumination(illumination: Color) -> void:
+	var tint := Vector3(illumination.r, illumination.g, illumination.b)
+	material.set_shader_parameter("foam_light", tint)
+	var spray_mesh := sprays[0].mesh as PrimitiveMesh
+	var spray_material := spray_mesh.material as StandardMaterial3D
+	spray_material.albedo_color = Color("effdfa") * illumination
+
+
 func reset() -> void:
 	breakers.clear()
 	remnants.clear()
@@ -83,6 +94,7 @@ func reset() -> void:
 	surface.clear_surfaces()
 	curl_surface.clear_surfaces()
 	coastal_lips.reset()
+	Water.barrel_field.apply(material)
 	for spray in sprays:
 		spray.emitting = false
 
@@ -112,8 +124,11 @@ func update_breakers(origin: Vector2, forward: Vector2, time: float, delta: floa
 	var coastal_curl := shore_amount if coast_nearby else 0.0
 	curl_material.set_shader_parameter("wave_time", time)
 	coastal_lips.update(curl_surface, origin, time, coastal_curl, offshore_curl)
+	if barrel_revision != Water.barrel_field.revision:
+		barrel_revision = Water.barrel_field.revision
+		Water.barrel_field.apply(material)
 	if not coastal_lips.links.is_empty():
-		curl_material.set_shader_parameter("mesh_time", coastal_lips.mesh_time)
+		curl_material.set_shader_parameter("crest_mesh_time", coastal_lips.mesh_time)
 
 
 func _try_breaker(origin: Vector2, forward: Vector2, time: float, amount: float, hits_land: Callable) -> void:
@@ -164,7 +179,7 @@ func _try_shore_breaker(origin: Vector2, time: float, amount: float, shore_info:
 	if breakers.size() >= MAX_BREAKERS:
 		return false
 	var nearest: Dictionary = shore_info.call(origin)
-	var near_reef := origin.distance_to(Bathymetry.REEF_CENTER) < 90.0
+	var near_reef := not Water.seabed.real_coast and origin.distance_to(Bathymetry.REEF_CENTER) < 90.0
 	if (nearest.distance > 80.0 and not near_reef) or nearest.distance < -1.0:
 		return false
 	var normal: Vector2 = nearest.seaward

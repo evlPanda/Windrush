@@ -7,13 +7,32 @@ varying vec3 sea_position;
 varying vec2 coast_delay_gradient;
 varying vec2 coast_gain_gradient;
 varying vec2 coast_depth_gradient;
+varying vec2 barrel_gradient;
+varying flat float crest_surface;
+varying vec3 crest_world_normal;
 
 uniform float shore_breakers = 1.0;
 uniform vec2 wind_flow = vec2(0.0, 1.0);
 uniform vec2 swell_flow = vec2(0.0, 1.0);
 uniform float ripple_strength = 1.0;
 uniform float whitecap_activity = 1.0;
+uniform bool gusts_enabled = false;
+uniform sampler2D gust_field : filter_linear, repeat_enable;
+uniform vec2 gust_period = vec2(1.0);
+uniform float gust_time_scale = 0.0;
+uniform vec2 gust_amounts = vec2(0.0);
+uniform float gust_mean_knots = 17.0;
+
+float whitecap_wind_factor(float knots) {
+	return smoothstep(7.0, 17.0, knots) + 0.45 * smoothstep(17.0, 30.0, knots);
+}
 uniform vec3 sun_direction = vec3(-0.39, 0.74, 0.54);
+uniform float sun_strength = 1.0;
+uniform float crest_mesh_time = 0.0;
+uniform vec3 sun_tint = vec3(1.0, 0.93, 0.75);
+uniform vec3 water_light = vec3(1.0);
+uniform vec3 sky_reflection_top = vec3(0.30, 0.57, 0.78);
+uniform vec3 sky_reflection_horizon = vec3(0.69, 0.89, 0.91);
 
 vec2 wave_coordinates(vec2 p) {
 	vec2 across = vec2(wind_flow.y, -wind_flow.x);
@@ -34,9 +53,22 @@ float value_noise(vec2 p) {
 
 
 void vertex() {
+	crest_surface = UV.x < -0.5 ? 1.0 : 0.0;
+	crest_world_normal = normalize(MODEL_NORMAL_MATRIX * NORMAL);
+	if (crest_surface > 0.5) {
+		VERTEX.xz += UV2 * clamp(wave_time - crest_mesh_time, 0.0, 0.08);
+	}
 	vec2 point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+	barrel_gradient = vec2(0.0);
+	if (barrel_enabled) {
+		barrel_gradient = vec2(
+			barrel_depression(point + vec2(0.3, 0.0)) - barrel_depression(point - vec2(0.3, 0.0)),
+			barrel_depression(point + vec2(0.0, 0.3)) - barrel_depression(point - vec2(0.0, 0.3))) / 0.6;
+	}
 	vec4 coast = coastal_sample(point);
-	VERTEX.y += surface_elevation(point, coast);
+	if (crest_surface < 0.5) {
+		VERTEX.y += surface_elevation(point, coast);
+	}
 	sea_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	// Coastal-field gradients change on the 3 m seabed grid. Interpolate
 	// them across the dense surface mesh, rather than fetching four depth
@@ -52,6 +84,22 @@ void vertex() {
 
 void fragment() {
 	vec2 p = sea_position.xz;
+	float depression = barrel_depression(p);
+	// The continuous ocean remains below the lofted breaker. Only very
+	// weak ends of the crest mesh are hidden, leaving no holes in the sea.
+	if (crest_surface > 0.5 && COLOR.a < 0.06) {
+		discard;
+	}
+	float local_wind_ratio = 1.0;
+	float local_whitecaps = whitecap_activity;
+	if (gusts_enabled) {
+		vec2 across_wind = vec2(wind_flow.y, -wind_flow.x);
+		vec2 gust_uv = vec2(dot(p, wind_flow), dot(p, across_wind)) / gust_period - vec2(wave_time * gust_time_scale, 0.0);
+		vec2 patch_wind = texture(gust_field, gust_uv).rg;
+		local_wind_ratio += gust_amounts.x * patch_wind.x - gust_amounts.y * patch_wind.y * (1.0 - patch_wind.x);
+		local_whitecaps = clamp(whitecap_activity * whitecap_wind_factor(gust_mean_knots * local_wind_ratio) /
+			max(whitecap_wind_factor(gust_mean_knots), 0.001), 0.0, 2.5);
+	}
 
 	vec4 coast = coastal_sample(p);
 	float gain = coastal_gain(coast);
@@ -103,6 +151,8 @@ void fragment() {
 	float depth_response = (limit_swell(raw_swell, coast.z + 0.01) - limit_swell(raw_swell, coast.z - 0.01)) / 0.02;
 	swell_gradient = swell_gradient * response + depth_gradient * depth_response;
 	swell_height = limit_swell(raw_swell, coast.z);
+	swell_height -= min(depression, max(0.0, swell_height + max(coast.z, 0.0) * 0.58));
+	swell_gradient -= barrel_gradient;
 	// A windy sea has a mixture of short gravity waves and finer wind ripples.
 	// Their irregular phases break up the mirror-like reflection of the swell.
 	vec2 ripple_direction = vec2(0.19, 3.65);
@@ -119,7 +169,7 @@ void fragment() {
 	float tiny_phase = dot(wave_point, tiny_direction) - wave_time * 17.0 - fine_warp * 5.0;
 	float fine_fade = 1.0 - smoothstep(25.0, 105.0, distance_to_camera);
 	float micro_fade = 1.0 - smoothstep(15.0, 65.0, distance_to_camera);
-	float wind_texture = ripple_strength * (0.78 + 0.36 * warp);
+	float wind_texture = ripple_strength * (0.78 + 0.36 * warp) * local_wind_ratio;
 	vec2 ripple_gradient = wind_texture * (
 		detail_fade * (0.024 * ripple_direction * cos(ripple_phase) + 0.017 * secondary_direction * cos(secondary_phase)) +
 		fine_fade * (0.014 * medium_direction * cos(medium_phase) + 0.009 * fine_direction * cos(fine_phase)) +
@@ -127,24 +177,59 @@ void fragment() {
 	vec2 across = vec2(wind_flow.y, -wind_flow.x);
 	vec2 world_gradient = swell_gradient + chop_gradient * chop_fade + across * ripple_gradient.x + wind_flow * ripple_gradient.y;
 	vec3 water_normal = normalize(vec3(-world_gradient.x, 1.0, -world_gradient.y));
+	vec2 crest_texture_point = vec2(dot(p, vec2(local_flow.y, -local_flow.x)), sea_position.y + dot(p, local_flow) * 0.40);
+	float lip_detail = 0.0;
+	float lip_froth = 0.0;
+	if (crest_surface > 0.5) {
+		// The freely overturning mesh supplies its own normal, including
+		// the underside of the lip. Apply the same fine wind ripples.
+		vec3 loft_normal = normalize(crest_world_normal);
+		loft_normal *= dot(loft_normal, to_camera) >= 0.0 ? 1.0 : -1.0;
+		vec2 texture_gradient = across * ripple_gradient.x + wind_flow * ripple_gradient.y;
+		vec3 rippled_normal = normalize(loft_normal - vec3(texture_gradient.x, 0.0, texture_gradient.y) * 0.75);
+		// World-XZ ripples stretch on the vertical jet. Small surface-space
+		// ripples and entrained bubbles retain detail through the curl.
+		vec3 crest_tangent = vec3(local_flow.y, 0.0, -local_flow.x);
+		vec3 crest_cross = normalize(cross(loft_normal, crest_tangent));
+		crest_tangent = normalize(cross(crest_cross, loft_normal));
+		float swirls = value_noise(crest_texture_point * vec2(2.0, 3.0) + vec2(0.0, -wave_time * 0.5));
+		lip_detail = value_noise(crest_texture_point * vec2(8.5, 12.0) + vec2(wave_time * 0.3, -wave_time * 1.8));
+		lip_froth = value_noise(crest_texture_point * vec2(19.0, 24.0) + vec2(-wave_time * 0.5, wave_time * 2.5));
+		float micro = fine_fade * (0.009 + 0.015 * COLOR.b);
+		rippled_normal = normalize(rippled_normal + micro * (
+			crest_tangent * cos(crest_texture_point.x * 8.9 + swirls * 4.3) +
+			crest_cross * cos(crest_texture_point.y * 14.5 + swirls * 5.0)));
+		// Preserve the underlying ocean's normal at the joined shoulders.
+		float join_weight = smoothstep(0.04, 0.20, UV.y) * (1.0 - smoothstep(0.85, 1.0, UV.y));
+		join_weight *= smoothstep(0.03, 0.55, COLOR.a);
+		water_normal = normalize(mix(water_normal, rippled_normal, join_weight));
+	}
 	vec3 sun = normalize(sun_direction);
-	float slope_light = clamp(0.50 + (dot(water_normal, sun) - sun.y) * 2.5, 0.0, 1.0);
+	float slope_light = clamp(0.50 + (dot(water_normal, sun) - sun.y) * 2.5 * sun_strength, 0.0, 1.0);
 	vec3 color = water_color * mix(0.55, 1.35, slope_light);
 	color += clamp(swell_height, 0.0, 1.2) * vec3(0.018, 0.085, 0.073);
 	color -= clamp(-swell_height, 0.0, 1.2) * vec3(0.004, 0.043, 0.048);
 
 	// Angle-dependent reflection of the sky and concentrated sunlight.
 	vec3 reflected = reflect(-to_camera, water_normal);
-	vec3 sky_reflection = mix(vec3(0.69, 0.89, 0.91), vec3(0.30, 0.57, 0.78), clamp(reflected.y, 0.0, 1.0));
-	float surface_roughness = clamp(ripple_strength * 0.65, 0.0, 1.0);
+	vec3 sky_reflection = mix(sky_reflection_horizon, sky_reflection_top, clamp(reflected.y, 0.0, 1.0));
+	float surface_roughness = clamp(ripple_strength * 0.65 * local_wind_ratio, 0.0, 1.0);
+	if (crest_surface > 0.5) {
+		surface_roughness = clamp(surface_roughness + COLOR.b * 0.18 * lip_detail, 0.0, 1.0);
+	}
 	float fresnel = 0.025 + 0.76 * pow(1.0 - clamp(dot(water_normal, to_camera), 0.0, 1.0), 4.5);
 	fresnel *= 1.0 - 0.17 * surface_roughness;
 	color = mix(color, sky_reflection, fresnel);
-	vec3 half_direction = normalize(sun + to_camera);
+	// Puffs darken and roughen the water, giving visible advance warning.
+	color *= clamp(1.0 - 0.63 * (local_wind_ratio - 1.0), 0.68, 1.15);
+	vec3 half_direction = normalize(sun + to_camera + vec3(0.0, 0.00001, 0.0));
 	float reflection_alignment = max(dot(water_normal, half_direction), 0.0);
 	float sunlight = 0.10 * pow(reflection_alignment, mix(19.0, 28.0, surface_roughness)) +
 		0.65 * pow(reflection_alignment, mix(105.0, 165.0, surface_roughness));
-	color += vec3(1.0, 0.93, 0.75) * sunlight;
+	color += sun_tint * sunlight * sun_strength;
+	if (crest_surface > 0.5) {
+		color *= 1.0 - 0.35 * COLOR.r * smoothstep(0.12, 0.85, -water_normal.y);
+	}
 
 	// Caps appear on the actual combined wave crests, especially where the
 	// local height and curvature indicate a steep wave in a set. Aerated
@@ -164,9 +249,9 @@ void fragment() {
 	// Wind-driven white horses occur on much shorter waves than the
 	// occasional spilling swell breakers. Keep the patches broken along
 	// the crest and advect each scale downwind with the moving chop.
-	float threshold = clamp(0.84 - 0.34 * whitecap_activity, 0.16, 0.84);
-	float cap_gain = clamp(0.35 + whitecap_activity * 0.85, 0.0, 1.0) *
-		smoothstep(0.0, 0.12, whitecap_activity);
+	float threshold = clamp(0.84 - 0.34 * local_whitecaps, 0.16, 0.84);
+	float cap_gain = clamp(0.35 + local_whitecaps * 0.85, 0.0, 1.0) *
+		smoothstep(0.0, 0.12, local_whitecaps);
 	vec2 chop_foam_point = wave_point - vec2(0.0, wave_time * 1.20);
 	float patch_shape = value_noise(chop_foam_point * vec2(0.65, 0.62)) * 0.75 +
 		value_noise(chop_foam_point * vec2(2.1, 2.7)) * 0.25;
@@ -205,16 +290,31 @@ void fragment() {
 	float foamy_face = max(crest_line, smoothstep(0.015, 0.16, raw_front_slope) * 0.95);
 	float reef_foam = clamp(shore_breakers * breaking * smoothstep(0.10, 0.32, raw_swell) *
 		foamy_face * mix(0.82, 1.0, bubble_detail), 0.0, 1.0);
-	float foam = max(max(foam_core, foam_trail), max(max(chop_foam, shore_foam), reef_foam));
-	color = mix(color, vec3(0.94, 0.99, 0.98), foam);
+	// The newly exposed face inside a barrel remains mostly green water.
+	float barrel_clear = 1.0 - 0.80 * smoothstep(0.02, 0.35, depression);
+	float foam = max(max(foam_core, foam_trail) * barrel_clear, max(max(chop_foam, shore_foam), reef_foam * barrel_clear));
+	if (crest_surface > 0.5) {
+		// Whitewater follows the pitching jet, not the whole wave face.
+		float lip_position = UV.y + (lip_detail - 0.5) * 0.075;
+		float jet = smoothstep(0.39, 0.51, lip_position) * (1.0 - smoothstep(0.58, 0.73, lip_position));
+		float spilled = smoothstep(0.18, 0.36, lip_position) * (1.0 - smoothstep(0.70, 0.99, lip_position));
+		float closeout = smoothstep(0.70, 0.96, COLOR.g) * smoothstep(0.40, 0.63, lip_position);
+		float broken_foam = max(mix(spilled, jet, COLOR.r), closeout) * COLOR.b;
+		// Irregular fine bubbles leave pockets of un-aerated green water
+		// along the pitching lip rather than a solid white stripe.
+		float aeration = mix(0.55, smoothstep(0.24, 0.74, lip_detail * 0.7 + lip_froth * 0.3 + patch * 0.12), fine_fade);
+		broken_foam *= mix(0.30, 0.93, aeration);
+		foam = max(foam * (1.0 - COLOR.r * 0.89) * 0.52, broken_foam);
+	}
+	color = mix(color, vec3(0.94, 0.99, 0.98), clamp(foam, 0.0, 1.0));
 	// Keep the procedural water lighting, with part of its colour supplied
 	// by the shadowed sun so the moving rig and rider cast onto the waves.
 	ALBEDO = clamp(color, vec3(0.0), vec3(1.0));
-	EMISSION = ALBEDO * 0.42;
+	EMISSION = ALBEDO * 0.42 * water_light;
 }
 
 void light() {
 	if (LIGHT_IS_DIRECTIONAL) {
-		DIFFUSE_LIGHT += vec3(0.58 * ATTENUATION);
+		DIFFUSE_LIGHT += sun_tint * (0.58 * ATTENUATION * sun_strength);
 	}
 }

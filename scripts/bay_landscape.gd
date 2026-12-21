@@ -4,16 +4,28 @@ const Geometry = preload("res://scripts/geometry.gd")
 const Water = preload("res://scripts/water_surface.gd")
 const Bathymetry = preload("res://scripts/bathymetry.gd")
 const ISLANDS = Bathymetry.ISLANDS
+const Broadwater = preload("res://scripts/broadwater_terrain.gd")
+const BroadwaterLandscape = preload("res://scripts/broadwater_landscape.gd")
 const OCEAN_TILE_SIZE := 520.0
 const OCEAN_DETAIL_SUBDIVISIONS := 329
 # Move by whole cells of the high-detail mesh so nearby waves retain the
 # same world-space vertices when the nine ocean tiles are repositioned.
 const OCEAN_RECENTER_STEP := OCEAN_TILE_SIZE / (OCEAN_DETAIL_SUBDIVISIONS + 1) * 64.0
 
+var real_coast := false
+var location_index := 0
+var location_nodes: Array[Node] = []
+var horizon := Node3D.new()
 var buoy_nodes: Array[Node3D] = []
 var ocean_material := ShaderMaterial.new()
 var ocean_tiles := Node3D.new()
+var barrel_revision := -1
 var sun_direction := Vector3.UP
+var sun: DirectionalLight3D
+var sky_material: ProceduralSkyMaterial
+var environment: Environment
+var cloud_material: StandardMaterial3D
+var water_light := Color.WHITE
 var tree_trunk := Geometry.material(Color("987153"))
 var leaf_light := Geometry.material(Color("61aa53"))
 var leaf_dark := Geometry.material(Color("237c50"))
@@ -26,21 +38,69 @@ var rock := Geometry.material(Color("8b9a94"))
 func _ready() -> void:
 	_build_sky()
 	_build_ocean()
-	for island in ISLANDS:
-		_build_island(island[0], island[1], island[2], island[3])
-	_build_buoys()
+	_build_location()
+
+
+func set_location(index: int) -> void:
+	if location_index == index:
+		return
+	location_index = index
+	real_coast = index > 0
+	for node in location_nodes:
+		remove_child(node)
+		node.queue_free()
+	location_nodes.clear()
+	buoy_nodes.clear()
+	horizon.visible = real_coast
+	_build_location()
+
+
+func _build_location() -> void:
+	var first := get_child_count()
+	if real_coast:
+		var terrain := BroadwaterLandscape.new()
+		terrain.name = "ShearwaterTerrain" if location_index == 2 else "BroadwaterTerrain"
+		add_child(terrain)
+		if location_index == 2:
+			_build_buoys([Vector2(-1950, -4500), Vector2(-1600, -4900), Vector2(-1450, -5500), Vector2(-1700, -3800), Vector2(-1450, -2900)])
+		else:
+			_build_buoys([Vector2(-1090, 650), Vector2(-1040, 1000), Vector2(-880, -350), Vector2(-1120, -1100), Vector2(-800, -1900), Vector2(-325, -2150), Vector2(200, -2135), Vector2(800, -2160)])
+	else:
+		for island in ISLANDS:
+			_build_island(island[0], island[1], island[2], island[3])
+		_build_buoys()
+	for node in get_children().slice(first):
+		location_nodes.append(node)
+
+
+func _build_horizon() -> void:
+	# Surround the moving nine-tile ocean with inexpensive distant water.
+	# This is only visible with the Broadwater's longer viewing distance.
+	var inner := OCEAN_TILE_SIZE * 1.5
+	var outer := 4800.0
+	var edge := (outer + inner) * 0.5
+	for entry in [[Vector2(outer * 2.0, outer - inner), Vector2(0, edge)], [Vector2(outer * 2.0, outer - inner), Vector2(0, -edge)], [Vector2(outer - inner, inner * 2.0), Vector2(edge, 0)], [Vector2(outer - inner, inner * 2.0), Vector2(-edge, 0)]]:
+		var mesh := PlaneMesh.new()
+		mesh.size = entry[0]
+		mesh.subdivide_width = 31
+		mesh.subdivide_depth = 31
+		var instance := Geometry.add_mesh(horizon, mesh, ocean_material, Vector3(entry[1].x, Water.SEA_LEVEL, entry[1].y))
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		instance.extra_cull_margin = 8.0
+	add_child(horizon)
+	horizon.hide()
 
 
 func _build_sky() -> void:
-	var sky_material := ProceduralSkyMaterial.new()
+	sky_material = ProceduralSkyMaterial.new()
 	sky_material.sky_top_color = Color("4da8dc")
 	sky_material.sky_horizon_color = Color("d6f3ef")
 	sky_material.ground_bottom_color = Color("4ea4b8")
 	sky_material.ground_horizon_color = Color("d6f3ef")
-	sky_material.sun_angle_max = 15.0
+	sky_material.sun_angle_max = 6.0
 	var sky := Sky.new()
 	sky.sky_material = sky_material
-	var environment := Environment.new()
+	environment = Environment.new()
 	environment.background_mode = Environment.BG_SKY
 	environment.sky = sky
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
@@ -49,19 +109,52 @@ func _build_sky() -> void:
 	var world_environment := WorldEnvironment.new()
 	world_environment.environment = environment
 	add_child(world_environment)
-	var sun := DirectionalLight3D.new()
+	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48.0, -36.0, 0.0)
 	sun.light_color = Color("fff2d9")
 	sun.light_energy = 1.3
+	sun.light_angular_distance = 0.53
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 90.0
 	add_child(sun)
 	sun_direction = sun.global_transform.basis.z.normalized()
-	var cloud_mat := Geometry.material(Color("f5f9f3"), true)
+	cloud_material = Geometry.material(Color("f5f9f3"), true)
 	for center in [Vector3(125, 46, -220), Vector3(-230, 54, -130), Vector3(230, 58, 120), Vector3(-85, 56, 260)]:
 		for i in range(4):
 			var at: Vector3 = center + Vector3(float(i) * 10.0 - 15.0, sin(float(i) * 1.2) * 2.8, 0.0)
-			Geometry.ellipsoid(self, at, Vector3(24.0, 8.0, 12.0), cloud_mat)
+			Geometry.ellipsoid(self, at, Vector3(24.0, 8.0, 12.0), cloud_material)
+
+
+func set_sun(direction: Vector3) -> void:
+	sun_direction = direction.normalized()
+	var elevation := rad_to_deg(asin(clampf(sun_direction.y, -1.0, 1.0)))
+	var daylight := smoothstep(-9.0, 20.0, elevation)
+	var twilight := smoothstep(-12.0, -2.0, elevation) * (1.0 - smoothstep(5.0, 25.0, elevation))
+	var direct := smoothstep(-0.27, 15.0, elevation)
+	var up := Vector3.UP if absf(sun_direction.y) < 0.9999 else Vector3.FORWARD
+	sun.look_at(sun.global_position - sun_direction, up)
+	sun.light_energy = 1.3 * direct
+	sun.visible = elevation > -0.27
+	sun.shadow_enabled = elevation > 0.0
+	sun.light_color = Color("ffc080").lerp(Color("fff2d9"), smoothstep(0.0, 30.0, elevation))
+	sky_material.sky_top_color = Color("09162c").lerp(Color("4da8dc"), daylight)
+	sky_material.sky_horizon_color = Color("14263b").lerp(Color("d6f3ef"), daylight).lerp(Color("efaa83"), twilight * 0.85)
+	sky_material.ground_bottom_color = Color("071725").lerp(Color("4ea4b8"), daylight)
+	sky_material.ground_horizon_color = sky_material.sky_horizon_color
+	environment.ambient_light_color = Color("829abf").lerp(Color("dcebf5"), daylight)
+	environment.ambient_light_energy = lerpf(0.07, 0.72, daylight)
+	var brightness := lerpf(0.09, 1.0, maxf(daylight, direct * 0.8))
+	water_light = Color("91b2e0").lerp(Color.WHITE, daylight) * brightness
+	water_light.a = 1.0
+	cloud_material.albedo_color = Color("f5f9f3") * water_light
+	cloud_material.albedo_color.a = 1.0
+	ocean_material.set_shader_parameter("sun_direction", sun_direction)
+	ocean_material.set_shader_parameter("sun_strength", direct)
+	ocean_material.set_shader_parameter("sun_tint", Vector3(sun.light_color.r, sun.light_color.g, sun.light_color.b))
+	ocean_material.set_shader_parameter("water_light", Vector3(water_light.r, water_light.g, water_light.b))
+	ocean_material.set_shader_parameter("sky_reflection_top", Vector3(0.30, 0.57, 0.78).lerp(Vector3(0.09, 0.15, 0.26), 1.0 - daylight))
+	var horizon_color := Color(0.69, 0.89, 0.91).lerp(Color("233a50"), 1.0 - daylight).lerp(Color("efaa83"), twilight * 0.85)
+	ocean_material.set_shader_parameter("sky_reflection_horizon", Vector3(horizon_color.r, horizon_color.g, horizon_color.b))
 
 
 func _build_ocean() -> void:
@@ -83,6 +176,14 @@ func _build_ocean() -> void:
 			var instance := Geometry.add_mesh(ocean_tiles, ocean, ocean_material, Vector3(centers[x], Water.SEA_LEVEL, centers[z]))
 			instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			instance.extra_cull_margin = 8.0
+	_build_horizon()
+
+
+func refresh_barrels(_time: float) -> void:
+	var field := Water.barrel_field
+	if barrel_revision != field.revision:
+		barrel_revision = field.revision
+		field.apply(ocean_material)
 
 
 func follow_ocean(at: Vector2) -> void:
@@ -90,6 +191,7 @@ func follow_ocean(at: Vector2) -> void:
 	var target := Vector3(center.x, 0.0, center.y)
 	if ocean_tiles.position != target:
 		ocean_tiles.position = target
+		horizon.position = target
 
 
 func refresh_water() -> void:
@@ -99,6 +201,7 @@ func refresh_water() -> void:
 	ocean_material.set_shader_parameter("swell_flow", Water.nominal_swell_velocity.normalized())
 	ocean_material.set_shader_parameter("ripple_strength", Water.surface_roughness)
 	ocean_material.set_shader_parameter("whitecap_activity", Water.whitecap_activity)
+	refresh_barrels(0.0)
 
 
 func _shape(angle: float, phase: float) -> float:
@@ -237,13 +340,14 @@ func _build_palm(at: Vector3, angle: float) -> void:
 	Geometry.ellipsoid(self, top, Vector3(0.74, 0.52, 0.74), leaf_dark)
 
 
-func _build_buoys() -> void:
+func _build_buoys(locations: Array = [Vector2(23, 24), Vector2(74, -36), Vector2(7, -76), Vector2(-58, -34), Vector2(-68, 47), Vector2(42, 74)]) -> void:
 	var red := Geometry.material(Color("ed6741"))
 	var yellow := Geometry.material(Color("ffd166"))
 	var white := Geometry.material(Color("fff5dd"))
-	var locations := [Vector2(23, 24), Vector2(74, -36), Vector2(7, -76), Vector2(-58, -34), Vector2(-68, 47), Vector2(42, 74)]
 	for i in range(locations.size()):
 		var at: Vector2 = locations[i]
+		if real_coast and Water.depth(at) < 1.0:
+			continue
 		var buoy := Node3D.new()
 		buoy.position = Vector3(at.x, 0, at.y)
 		add_child(buoy)
@@ -265,10 +369,12 @@ func animate(time: float) -> void:
 
 
 func hits_land(at: Vector2) -> bool:
-	return Bathymetry.seabed_depth(at) + Water.sea_level - Water.SEA_LEVEL < 0.0
+	return Water.seabed.depth_at(at) + Water.sea_level - Water.SEA_LEVEL < 0.0
 
 
 func shore_sample(at: Vector2) -> Dictionary:
+	if real_coast:
+		return Broadwater.shore_sample(at, Water.sea_level - Water.SEA_LEVEL)
 	# Use the same irregular shoreline as the island collision boundary.
 	# Depth comes from the shared offshore reef and island shelf field.
 	var closest := INF

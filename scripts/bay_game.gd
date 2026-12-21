@@ -10,11 +10,20 @@ const ControlMenu = preload("res://scripts/control_menu.gd")
 const Water = preload("res://scripts/water_surface.gd")
 const SwellSettings = preload("res://scripts/swell_settings.gd")
 const WindSettings = preload("res://scripts/wind_settings.gd")
+const WindField = preload("res://scripts/wind_field.gd")
+const SurfCamera = preload("res://scripts/surf_camera.gd")
+const SolarClock = preload("res://scripts/solar_clock.gd")
 const BoardContactAudio = preload("res://scripts/board_contact_audio.gd")
 const AmbientAudio = preload("res://scripts/ambient_audio.gd")
 const WaveBreakers = preload("res://scripts/wave_breakers.gd")
+const Broadwater = preload("res://scripts/broadwater_terrain.gd")
 const SAILING_RADIUS := 10000.0
+const CAMERA_ZOOM_MIN := 0.65
+const CAMERA_ZOOM_MAX := 4.0
+const CAMERA_ZOOM_RATE := 1.0
 
+var real_coast := false
+var location_index := 0
 var sailing := Sailing.new()
 var landscape := Landscape.new()
 var rider := Windsurfer.new()
@@ -24,6 +33,8 @@ var hud := Hud.new()
 var controls := Settings.new()
 var swell_settings := SwellSettings.new()
 var wind_settings := WindSettings.new()
+var wind_field := WindField.new()
+var solar_clock := SolarClock.new()
 var control_menu := ControlMenu.new()
 var camera := Camera3D.new()
 var keyboard_trim := 0.0
@@ -33,19 +44,27 @@ var time := 0.0
 var ambient_audio := AmbientAudio.new()
 var board_contact := BoardContactAudio.new()
 var camera_target := Vector3.ZERO
+var camera_zoom := 1.0
+var surf_camera := SurfCamera.new()
 
 
 func _ready() -> void:
 	controls.load_preferences()
 	swell_settings.load_preferences()
 	wind_settings.load_preferences()
+	solar_clock.load_preferences()
+	wind_field.configure(wind_settings)
+	Water.seabed.set_location(0)
 	sailing.set_wind_from(wind_settings.direction())
+	sailing.set_wind_speed(wind_settings.speed_mps())
 	sailing.reset()
-	Water.rebuild(swell_settings.values, sailing.wind_from)
+	Water.rebuild(swell_settings.values, wind_settings.direction(), wind_settings.speed_mps())
 	sailing.surf_effect_multiplier = swell_settings.values.surf_effect
 	landscape.name = "Landscape"
 	add_child(landscape)
+	wind_field.apply_material(landscape.ocean_material)
 	wave_breakers.name = "SpillingCrests"
+	wave_breakers.curl_material = landscape.ocean_material
 	add_child(wave_breakers)
 	wake.name = "Wake"
 	add_child(wake)
@@ -62,13 +81,17 @@ func _ready() -> void:
 	ui.add_child(hud)
 	hud.state = sailing
 	hud.controls = controls
+	hud.wind_settings = wind_settings
 	control_menu.settings = controls
 	control_menu.swell_settings = swell_settings
 	control_menu.wind_settings = wind_settings
+	control_menu.solar_clock = solar_clock
 	ui.add_child(control_menu)
 	control_menu.resume_requested.connect(func(): _set_paused(false))
 	control_menu.swell_changed.connect(_refresh_swell)
 	control_menu.wind_changed.connect(_refresh_wind)
+	control_menu.time_changed.connect(_refresh_sun)
+	control_menu.location_changed.connect(_change_location)
 	control_menu.auto_trim_toggled.connect(_set_auto_trim)
 	control_menu.rider_changed.connect(rider.refresh_appearance)
 	control_menu.rig_changed.connect(rider.refresh_rig)
@@ -77,6 +100,7 @@ func _ready() -> void:
 	add_child(ambient_audio)
 	add_child(board_contact)
 	Input.joy_connection_changed.connect(_on_controller_changed)
+	_refresh_sun()
 	rider.animate(sailing, time, 1.0)
 	_update_camera(0.0, true)
 
@@ -124,6 +148,9 @@ func _physics_process(delta: float) -> void:
 		_reset()
 	var previous_time := time
 	time += delta
+	if solar_clock.advance(delta):
+		_refresh_sun()
+	sailing.apply_local_wind(wind_field.sample(sailing.position, time))
 	var steering := Input.get_axis("steer_left", "steer_right")
 	var requested_trim := _read_trim(delta)
 	var previous_position := sailing.position
@@ -138,13 +165,21 @@ func _physics_process(delta: float) -> void:
 	if sailing.airborne:
 		var contact_water := Water.height(sailing.position, time)
 		sailing.update_landing(contact_water, (contact_water - previous_water) / delta)
+	_check_barrel()
 	var hit_shore := landscape.hits_land(sailing.position)
-	if hit_shore or sailing.position.length() > SAILING_RADIUS:
+	var outside := not Broadwater.contains(sailing.position, 12.0) if real_coast else sailing.position.length() > SAILING_RADIUS
+	if hit_shore or outside:
 		sailing.position = previous_position
 		sailing.speed = 0.0
 		sailing.wipeout("Hit the shoreline" if hit_shore else "Left the sailing area")
 		# Recover facing open water after reaching shore or the play area boundary.
-		sailing.heading = PI / 2.0 - previous_position.angle()
+		if real_coast:
+			var map_center := Broadwater.origin + Broadwater.size * 0.5
+			var heading := (map_center - previous_position).normalized() if outside else _deeper_water_direction(previous_position)
+			if not heading.is_zero_approx():
+				sailing.heading = atan2(-heading.x, -heading.y)
+		else:
+			sailing.heading = PI / 2.0 - previous_position.angle()
 	if sailing.wipeout_time > 0.0 and not was_wiped_out:
 		_vibrate(0.7, 0.9, 0.40)
 	elif sailing.landing_impact > 0.0:
@@ -160,9 +195,58 @@ func _physics_process(delta: float) -> void:
 	landscape.follow_ocean(sailing.position)
 	landscape.animate(time)
 	wave_breakers.update_breakers(sailing.position, sailing.forward(), time, delta, swell_settings.values.breaking_crests, landscape.hits_land, swell_settings.values.shore_breakers, landscape.shore_sample)
+	landscape.refresh_barrels(time)
 	wake.update_wake(sailing, delta, time)
 	ambient_audio.update_state(sailing)
+	surf_camera.update(sailing, swell.gradient, swell.velocity, controls, delta)
 	_update_camera(delta)
+
+
+func _check_barrel() -> void:
+	sailing.barreling = false
+	if sailing.airborne or sailing.wipeout_time > 0.0 or not Water.barrel_field.active:
+		return
+	var roof := wave_breakers.coastal_lips.barrel_sample(sailing.position, time)
+	if not is_finite(roof.x):
+		return
+	sailing.barreling = roof.x > 1.0 and sailing.planing
+	# A collapsing jet on the board causes a wipeout. Leave room to ride
+	# the open pocket and its shoulder without triggering on nearby foam.
+	if roof.y > 0.80 and roof.x < 0.65 and sailing.planing:
+		sailing.wipeout("Caught by breaking lip")
+
+
+func _deeper_water_direction(at: Vector2) -> Vector2:
+	var best := Vector2.ZERO
+	var depth := -INF
+	for i in range(8):
+		var direction := Vector2.UP.rotated(i * TAU / 8.0)
+		var candidate := at + direction * 25.0
+		if not Broadwater.contains(candidate, 12.0):
+			continue
+		var candidate_depth := Water.depth(candidate)
+		if candidate_depth > depth:
+			depth = candidate_depth
+			best = direction
+	return best
+
+
+func _change_location(index: int) -> void:
+	location_index = index
+	real_coast = index > 0
+	Water.seabed.set_location(index)
+	wind_settings.set_location(index)
+	wind_field.configure(wind_settings)
+	swell_settings.set_location(index)
+	sailing.set_wind_from(wind_settings.direction())
+	sailing.set_wind_speed(wind_settings.speed_mps())
+	Water.rebuild(swell_settings.values, wind_settings.direction(), wind_settings.speed_mps())
+	landscape.set_location(index)
+	_refresh_sun()
+	camera.far = 3800.0 if real_coast else 650.0
+	hud.location = ["W I N D R U S H", "GOLD COAST BROADWATER", "SHEARWATER"][index]
+	_refresh_swell()
+	_reset()
 
 
 func _try_wave_jump(wave_time: float) -> bool:
@@ -194,17 +278,35 @@ func _set_paused(value: bool) -> void:
 		control_menu.close()
 
 
+func _refresh_sun() -> void:
+	landscape.set_sun(solar_clock.sun_direction(location_index))
+	var illumination := landscape.water_light
+	wake.foam_material.albedo_color = illumination
+	wave_breakers.set_illumination(illumination)
+	var spray_mesh := rider.spray.mesh as PrimitiveMesh
+	var spray_material := spray_mesh.material as StandardMaterial3D
+	spray_material.albedo_color = Color("d9f9f3") * illumination
+
+
 func _refresh_wind() -> void:
-	sailing.set_wind_from(wind_settings.direction())
-	_refresh_swell()
+	var mean_changed := not wind_field.mean_from.is_equal_approx(wind_settings.direction()) or not is_equal_approx(wind_field.mean_speed, wind_settings.speed_mps())
+	wind_field.configure(wind_settings)
+	if mean_changed:
+		sailing.set_wind_from(wind_settings.direction())
+		sailing.set_wind_speed(wind_settings.speed_mps())
+		_refresh_swell()
+	else:
+		sailing.apply_local_wind(wind_field.sample(sailing.position, time))
+		wind_field.apply_material(landscape.ocean_material)
 	ambient_audio.update_state(sailing)
 
 
 func _refresh_swell() -> void:
-	Water.rebuild(swell_settings.values, sailing.wind_from)
+	Water.rebuild(swell_settings.values, wind_settings.direction(), wind_settings.speed_mps())
 	wave_breakers.reset()
 	sailing.surf_effect_multiplier = swell_settings.values.surf_effect
 	landscape.refresh_water()
+	wind_field.apply_material(landscape.ocean_material)
 	landscape.animate(time)
 	rider.animate(sailing, time, 1.0)
 	wake.update_wake(sailing, 0.0, time)
@@ -232,20 +334,40 @@ func _set_auto_trim(enabled: bool) -> void:
 
 
 func _update_camera(delta: float, snap: bool = false) -> void:
+	var zoom_input := Input.get_axis("zoom_in", "zoom_out")
+	camera_zoom = clampf(camera_zoom * exp(zoom_input * CAMERA_ZOOM_RATE * delta), CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX)
 	var forward := Vector3(sailing.forward().x, 0, sailing.forward().y)
 	var right := Vector3(sailing.right().x, 0, sailing.right().y)
 	var ratio := clampf(sailing.speed / 14.0, 0.0, 1.0)
 	# At low speed frame the rider and sail more closely. Pull the camera
 	# back and look further ahead as the board accelerates onto the plane.
 	var pullback := smoothstep(0.0, 14.0, sailing.speed)
-	var destination := rider.position - forward * lerpf(6.0, 11.2, pullback) + right * lerpf(1.65, 2.65, pullback) + Vector3.UP * lerpf(3.65, 5.90, pullback)
-	var target := rider.position + forward * lerpf(1.10, 4.0, pullback) + Vector3.UP * lerpf(1.75, 1.40, pullback)
-	var blend := 1.0 if snap else 1.0 - exp(-delta * 5.0)
-	camera.position = camera.position.lerp(destination, blend)
-	camera_target = camera_target.lerp(target, blend)
+	var offset := -forward * lerpf(6.0, 11.2, pullback) + right * lerpf(1.65, 2.65, pullback) + Vector3.UP * lerpf(3.65, 5.90, pullback)
+	var look_offset := forward * lerpf(1.10, 4.0, pullback) + Vector3.UP * lerpf(1.75, 1.40, pullback)
 	var lift_off := sailing.planing_pop_time / Sailing.PLANING_POP_DURATION
 	var planing_fov := 3.0 if sailing.planing else 0.0
-	camera.fov = lerpf(camera.fov, 54.0 + ratio * 10.0 + planing_fov + lift_off * 2.0, 1.0 if snap else 1.0 - exp(-delta * 3.6))
+	var desired_fov := 54.0 + ratio * 10.0 + planing_fov + lift_off * 2.0
+	var surf_blend := smoothstep(0.0, 1.0, surf_camera.blend)
+	if surf_blend > 0.0:
+		var options := controls.surf_camera_values
+		var radial := surf_camera.direction(options.angle) * float(options.distance)
+		var chase_radial := Vector2(offset.x, offset.z)
+		# Orbit around the rider instead of cutting straight through them
+		# when the camera swings from the chase view to the wave face.
+		var orbit := chase_radial.slerp(radial, surf_blend)
+		offset = Vector3(orbit.x, lerpf(offset.y, options.height, surf_blend), orbit.y)
+		look_offset = look_offset.lerp(forward * float(options.look_ahead) + Vector3.UP * 1.45, surf_blend)
+		desired_fov = lerpf(desired_fov, float(options.fov), surf_blend)
+	var destination := rider.position + offset * camera_zoom
+	var target := rider.position + look_offset * camera_zoom
+	var blend := 1.0 if snap else 1.0 - exp(-delta * 5.0)
+	camera.position = camera.position.lerp(destination, blend)
+	if surf_blend > 0.0:
+		# Maintain a clear viewpoint above the moving sea throughout an orbit.
+		var water_height := Water.height(Vector2(camera.position.x, camera.position.z), time)
+		camera.position.y = maxf(camera.position.y, water_height + 0.55)
+	camera_target = camera_target.lerp(target, blend)
+	camera.fov = lerpf(camera.fov, desired_fov, 1.0 if snap else 1.0 - exp(-delta * 3.6))
 	camera.look_at(camera_target, Vector3.UP)
 
 
@@ -255,12 +377,26 @@ func _vibrate(weak: float, strong: float, duration: float) -> void:
 
 
 func _reset() -> void:
+	# Start on a beam reach to the configured mean wind; gusts resume on
+	# the next physics tick at the selected launch point.
+	sailing.set_wind_from(wind_settings.direction())
+	sailing.set_wind_speed(wind_settings.speed_mps())
 	sailing.reset()
+	surf_camera.reset()
+	if real_coast:
+		sailing.position = Broadwater.start_position
+		if landscape.hits_land(sailing.position):
+			sailing.position = Broadwater.start_position + Vector2(30.0, 20.0)
+		if location_index == 2 and sailing.forward().x < 0.0:
+			# The park lies on the western shore; launch the beam reach east.
+			sailing.heading = wrapf(sailing.heading + PI, -PI, PI)
+			sailing.set_wind_from(sailing.wind_from)
 	landscape.follow_ocean(sailing.position)
 	ambient_audio.update_state(sailing)
 	keyboard_trim = 0.0
 	wake.reset()
 	wave_breakers.reset()
+	landscape.refresh_barrels(time)
 	board_contact.reset()
 	rider.contact_bounce = 0.0
 	rider.animate(sailing, time, 1.0)

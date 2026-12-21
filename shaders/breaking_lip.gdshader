@@ -1,8 +1,11 @@
 shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never;
+render_mode unshaded, cull_disabled;
 
 uniform float wave_time = 0.0;
 uniform float mesh_time = 0.0;
+uniform vec3 foam_light = vec3(1.0);
+uniform vec3 sun_direction = vec3(0.0, 1.0, 0.0);
+uniform float sun_strength = 1.0;
 varying vec3 world_position;
 
 float hash_noise(vec2 p) {
@@ -23,10 +26,30 @@ void vertex() {
 }
 
 void fragment() {
+	if (COLOR.a < 0.06) {
+		discard;
+	}
+	float plunge = COLOR.r;
+	float collapse = smoothstep(0.70, 0.98, COLOR.g);
 	vec2 point = world_position.xz + vec2(world_position.y * 0.7, -wave_time * 0.8);
-	float froth = smoothstep(0.12, 0.78, lip_noise(point * 3.5) + 0.35 * lip_noise(point * 12.0));
-	float lip = smoothstep(0.30, 0.68, UV.y);
-	vec3 aerated = mix(vec3(0.58, 0.87, 0.86), vec3(1.0, 1.0, 0.98), froth);
-	ALBEDO = mix(COLOR.rgb, aerated, lip);
-	ALPHA = COLOR.a * mix(0.82, 1.0, froth);
+	float noise = lip_noise(point * 3.5) + 0.35 * lip_noise(point * 12.0);
+	float froth = smoothstep(0.12, 0.78, noise);
+	// The pitching sheet is opaque geometry; the air pocket is genuinely
+	// open beneath it. Only the aerated lip becomes whitewater.
+	vec3 to_camera = normalize(CAMERA_POSITION_WORLD - world_position);
+	vec3 normal = normalize(cross(dFdx(world_position), dFdy(world_position)));
+	normal *= dot(normal, to_camera) >= 0.0 ? 1.0 : -1.0;
+	float underside = 1.0 - smoothstep(-0.30, 0.35, normal.y);
+	float diffuse = 0.55 + 0.45 * max(dot(normal, sun_direction), 0.0) * sun_strength;
+	vec3 wall = mix(vec3(0.12, 0.61, 0.52), vec3(0.035, 0.29, 0.32), underside);
+	float fresnel = pow(1.0 - clamp(dot(normal, to_camera), 0.0, 1.0), 4.0);
+	wall = mix(wall * diffuse, vec3(0.49, 0.79, 0.81), fresnel * 0.45);
+	float highlight = pow(max(dot(normal, normalize(sun_direction + to_camera + vec3(0.0, 0.00001, 0.0))), 0.0), 42.0);
+	wall += vec3(0.90, 0.95, 0.82) * highlight * 0.23 * sun_strength;
+	float spilling_foam = smoothstep(0.20, 0.63, UV.y);
+	float jet_foam = smoothstep(0.69, 0.94, UV.y);
+	float foam = mix(spilling_foam, jet_foam, plunge);
+	foam = max(foam, collapse * smoothstep(0.32, 0.78, UV.y));
+	vec3 aerated = mix(vec3(0.55, 0.84, 0.80), vec3(0.99, 1.0, 0.98), froth);
+	ALBEDO = mix(wall, aerated, foam) * foam_light;
 }

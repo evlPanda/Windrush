@@ -5,12 +5,13 @@ const PATH := "user://windrush_swell.cfg"
 const OPTIONS := {
 	"swell_height": {"label": "Swell height", "default": 0.92, "min": 0.0, "max": 2.40, "step": 0.02, "unit": "m"},
 	"swell_length": {"label": "Offshore wavelength", "default": 20.0, "min": 12.0, "max": 200.0, "step": 1.0, "unit": "m"},
-	"swell_direction": {"label": "Angle from open sea", "default": 0.0, "min": -45.0, "max": 45.0, "step": 1.0, "unit": "°"},
+	"swell_direction": {"label": "Swell direction offset", "default": 0.0, "min": -45.0, "max": 45.0, "step": 1.0, "unit": "°"},
 	"swell_spread": {"label": "Directional spread", "default": 2.5, "min": 0.0, "max": 20.0, "step": 0.5, "unit": "°"},
 	"tide": {"label": "Tidal height", "default": 0.0, "min": -0.6, "max": 1.2, "step": 0.1, "unit": "m"},
 	"swell_sets": {"label": "Wave set variation", "default": 1.0, "min": 0.0, "max": 1.50, "step": 0.05, "unit": "×"},
 	"crest_sharpness": {"label": "Crest sharpness", "default": 1.0, "min": 0.0, "max": 1.25, "step": 0.05, "unit": "×"},
 	"breaking_crests": {"label": "Spilling crests", "default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05, "unit": "×"},
+	"plunging_breakers": {"label": "Plunging barrels", "default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05, "unit": "×"},
 	"shore_breakers": {"label": "Shorebreak", "default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05, "unit": "×"},
 	"chop_height": {"label": "Chop height", "default": 0.15, "min": 0.0, "max": 0.45, "step": 0.01, "unit": "m"},
 	"chop_length": {"label": "Chop wavelength", "default": 8.5, "min": 6.5, "max": 14.0, "step": 0.5, "unit": "m"},
@@ -21,6 +22,9 @@ const OPTIONS := {
 }
 
 var values: Dictionary = default_values()
+var shearwater := false
+var bay_values: Dictionary = {}
+var shearwater_values: Dictionary = {}
 var preference_path := PATH
 
 
@@ -38,8 +42,30 @@ func set_value(key: String, value: float) -> void:
 	values[key] = clampf(value, option.min, option.max)
 
 
+func set_location(index: int) -> void:
+	var selected := index == 2
+	if shearwater == selected:
+		return
+	if shearwater:
+		shearwater_values = values.duplicate()
+	else:
+		bay_values = values.duplicate()
+	shearwater = selected
+	var previous := shearwater_values if shearwater else bay_values
+	if previous.is_empty():
+		load_preferences()
+	else:
+		values = previous.duplicate()
+
+
+func _section() -> String:
+	return "shearwater_swell" if shearwater else "swell"
+
+
 func restore_defaults() -> void:
 	values = default_values()
+	if shearwater:
+		values["swell_height"] = 1.0
 
 
 func load_preferences(path: String = "") -> void:
@@ -48,15 +74,16 @@ func load_preferences(path: String = "") -> void:
 	if config.load(preference_path if path.is_empty() else path) != OK:
 		return
 	for key in OPTIONS:
-		var value: Variant = config.get_value("swell", key, OPTIONS[key].default)
+		var value: Variant = config.get_value(_section(), key, values[key])
 		if value is float or value is int:
 			set_value(key, float(value))
 
 
 func save_preferences(path: String = "") -> Error:
 	var config := ConfigFile.new()
+	config.load(preference_path if path.is_empty() else path)
 	for key in values:
-		config.set_value("swell", key, values[key])
+		config.set_value(_section(), key, values[key])
 	return config.save(preference_path if path.is_empty() else path)
 
 

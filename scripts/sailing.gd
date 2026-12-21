@@ -4,8 +4,8 @@ extends RefCounted
 const START_HEADING := -PI / 2.0
 const START_POSITION := Vector2(0.0, 30.0)
 const WindSettings = preload("res://scripts/wind_settings.gd")
-const WIND_SPEED := 9.0
-const KNOTS_PER_MPS := 1.94384
+const WIND_SPEED := WindSettings.DEFAULT_SPEED_MPS
+const KNOTS_PER_MPS := WindSettings.KNOTS_PER_MPS
 const TACK_DURATION := 1.65
 const GYBE_DURATION := 1.75
 const GRAVITY := 9.81
@@ -22,6 +22,12 @@ const MIN_JUMP_SPEED := 6.3
 const AIR_DENSITY := 1.225
 const JUMP_SAIL_AREA := 5.2
 const MAX_JUMP_LIFT := 3.0
+# Effective sail load (m/s² in the calibrated force model). The rider's
+# weight and harness leverage limit how much additional pressure can be used.
+const FULL_POWER_LOAD := 8.5
+const ADDITIONAL_LOAD_LIMIT := 1.5
+const HIGH_SPEED_DRAG_START := 13.0
+const HIGH_SPEED_DRAG_COEFFICIENT := 0.040
 
 var position := START_POSITION
 var heading := START_HEADING
@@ -40,11 +46,13 @@ var wipeout_time := 0.0
 var wipeout_reason := ""
 var point_of_sail := 90.0
 var wind_from := WindSettings.direction_for_bearing(WindSettings.DEFAULT_BEARING)
-var apparent_wind := wind_from * WIND_SPEED
-var apparent_wind_speed := WIND_SPEED
+var wind_speed := WIND_SPEED
+var apparent_wind := wind_from * wind_speed
+var apparent_wind_speed := wind_speed
 var apparent_wind_angle := 90.0
 var wave_acceleration := 0.0
 var surfing := false
+var barreling := false
 var manoeuvre := ""
 var manoeuvre_time := 0.0
 var airborne := false
@@ -73,6 +81,20 @@ func set_wind_from(direction: Vector2) -> void:
 		sail_side = -signf(crosswind)
 	manoeuvre = ""
 	manoeuvre_time = 0.0
+	_update_apparent_wind()
+
+
+func set_wind_speed(value: float) -> void:
+	wind_speed = maxf(value, 0.0)
+	_update_apparent_wind()
+
+
+func apply_local_wind(wind: Vector2) -> void:
+	# Wind fluctuations must not restart an in-progress tack or gybe.
+	wind_speed = wind.length()
+	if wind_speed > 0.001:
+		wind_from = wind / wind_speed
+	point_of_sail = rad_to_deg(acos(clampf(forward().dot(wind_from), -1.0, 1.0)))
 	_update_apparent_wind()
 
 
@@ -116,11 +138,12 @@ func reset() -> void:
 	wipeout_time = 0.0
 	wipeout_reason = ""
 	point_of_sail = 90.0
-	apparent_wind = wind_from * WIND_SPEED
-	apparent_wind_speed = WIND_SPEED
+	apparent_wind = wind_from * wind_speed
+	apparent_wind_speed = wind_speed
 	apparent_wind_angle = 90.0
 	wave_acceleration = 0.0
 	surfing = false
+	barreling = false
 	manoeuvre = ""
 	manoeuvre_time = 0.0
 	set_wind_from(wind_from)
@@ -309,7 +332,7 @@ func _reset_jump() -> void:
 func _update_apparent_wind() -> void:
 	# Both wind vectors point toward their source. The board adds a headwind
 	# equal to its own velocity, so the apparent wind moves forward as we plane.
-	apparent_wind = wind_from * WIND_SPEED + forward() * speed
+	apparent_wind = wind_from * wind_speed + forward() * speed
 	apparent_wind_speed = apparent_wind.length()
 	if apparent_wind_speed > 0.001:
 		apparent_wind_angle = rad_to_deg(acos(clampf(forward().dot(apparent_wind / apparent_wind_speed), -1.0, 1.0)))
@@ -325,8 +348,9 @@ func _update_apparent_wind() -> void:
 
 func _update_speed(delta: float, surf_support: float) -> void:
 	# Simplified aerodynamic lift/drag and board resistance, with arcade tuning.
-	# The available sail force grows with apparent wind squared. Only the forward
-	# component drives the board; the fin supplies the opposing lateral force.
+	# Available aerodynamic force grows with apparent wind squared; usable
+	# force is limited by the rider's righting moment. The forward component
+	# drives the board and the fin supplies the opposing lateral force.
 	var no_go := smoothstep(35.0, 57.0, point_of_sail)
 	var angle := deg_to_rad(apparent_wind_angle)
 	var forward_force := maxf(sin(angle) - 0.18 * cos(angle), 0.0)
@@ -335,13 +359,22 @@ func _update_speed(delta: float, surf_support: float) -> void:
 	# Unlike hard carving, oversheeting is an effective way to release power.
 	var stall := smoothstep(0.06, 0.22, trim - ideal_trim)
 	sail_power = exp(-trim_error * trim_error) * smoothstep(0.02, 0.17, trim) * (1.0 - 0.84 * stall)
-	var drive := 0.036 * apparent_wind_speed * apparent_wind_speed * forward_force * sail_power * no_go
+	var available_load := 0.036 * apparent_wind_speed * apparent_wind_speed
+	# Above full power the rig progressively spills excess pressure. Retain
+	# some response to gusts and let the rider still depower by easing the sail.
+	var excess_load := maxf(available_load - FULL_POWER_LOAD, 0.0)
+	var usable_load := minf(available_load, FULL_POWER_LOAD) + excess_load / (1.0 + excess_load / ADDITIONAL_LOAD_LIMIT)
+	var drive := usable_load * forward_force * sail_power * no_go
 	# Planing releases much of the displacement drag. The broad-reach reduction
 	# is a provisional tuning curve for an efficient board and loaded fin.
 	var broad_reach := smoothstep(85.0, 118.0, point_of_sail) * (1.0 - smoothstep(125.0, 157.0, point_of_sail))
 	var drag_quadratic := lerpf(0.017, 0.011, broad_reach) if planing else 0.040
 	var drag_linear := 0.055 if planing else 0.12
 	var resistance := drag_quadratic * speed * speed + drag_linear * speed + 0.10
+	# At high speed, fin, spray and control losses become more significant.
+	# This progressively adds resistance without imposing a speed ceiling.
+	var high_speed_excess := maxf(speed - HIGH_SPEED_DRAG_START, 0.0)
+	resistance += HIGH_SPEED_DRAG_COEFFICIENT * high_speed_excess * high_speed_excess
 	# Wave-making resistance peaks as the board pushes up its own bow wave.
 	# This hump disappears when dynamic lift carries the board onto the plane.
 	resistance += 0.85 * displacement_hump()
@@ -405,6 +438,7 @@ func wipeout(reason: String) -> void:
 	turn_rate = 0.0
 	manoeuvre_time = 0.0
 	surfing = false
+	barreling = false
 	wave_acceleration = 0.0
 
 
@@ -421,6 +455,8 @@ func status() -> String:
 		return "HEAD OFF THE WIND"
 	if planing_pop_time > 0.0:
 		return "LIFT-OFF!"
+	if barreling:
+		return "IN THE BARREL"
 	if surfing:
 		return "SURFING"
 	if planing:

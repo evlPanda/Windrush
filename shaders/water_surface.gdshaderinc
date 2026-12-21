@@ -3,15 +3,48 @@ uniform float wave_time = 0.0;
 uniform sampler2D coastal_field : filter_linear, repeat_disable;
 uniform vec2 coastal_flow = vec2(0.0, -1.0);
 uniform vec2 coastal_across = vec2(1.0, 0.0);
+uniform float coastal_grid_size = 193.0;
+uniform float coastal_grid_step = 3.0;
+uniform float coastal_extent = 288.0;
+uniform vec2 coastal_center = vec2(0.0);
+uniform bool real_coast = false;
+uniform sampler2D terrain_field : filter_linear, repeat_disable;
+uniform vec2 terrain_origin;
+uniform float terrain_step = 10.0408676;
+uniform vec2 terrain_grid_size;
 uniform float swell_reference_height = 0.92;
 uniform float tide = 0.0;
+uniform bool barrel_enabled = false;
+uniform sampler2D barrel_field : filter_linear, repeat_disable;
+uniform vec2 barrel_origin;
+uniform float barrel_extent = 153.6;
+uniform float barrel_resolution = 192.0;
+uniform vec2 barrel_velocity;
+uniform float barrel_time = 0.0;
+
+float barrel_depression(vec2 p) {
+	if (!barrel_enabled) {
+		return 0.0;
+	}
+	vec2 uv = (p - barrel_origin - barrel_velocity * clamp(wave_time - barrel_time, 0.0, 0.08)) / barrel_extent;
+	if (any(lessThan(uv, vec2(0.5 / barrel_resolution))) || any(greaterThanEqual(uv, vec2(1.0 - 0.5 / barrel_resolution)))) {
+		return 0.0;
+	}
+	return textureLod(barrel_field, uv, 0.0).r;
+}
 // Direction X/Z, wave number, frequency; amplitude, phase, sharpness, swell flag.
 uniform vec4 wave_vectors[10];
 uniform vec4 wave_shapes[10];
 
 vec4 coastal_sample(vec2 p) {
-	vec2 grid = (vec2(dot(p, coastal_across), dot(p, coastal_flow)) + vec2(288.0)) / 3.0;
-	return textureLod(coastal_field, (grid + vec2(0.5)) / 193.0, 0.0);
+	vec2 grid = (vec2(dot(p - coastal_center, coastal_across), dot(p - coastal_center, coastal_flow)) + vec2(coastal_extent)) / coastal_grid_step;
+	vec4 coast = textureLod(coastal_field, (grid + vec2(0.5)) / coastal_grid_size, 0.0);
+	if (real_coast) {
+		vec2 pixel = (p - terrain_origin) / terrain_step;
+		bool inside = all(greaterThanEqual(pixel, vec2(0.0))) && all(lessThan(pixel, terrain_grid_size - vec2(1.0)));
+		coast.z = tide + (inside ? -textureLod(terrain_field, (pixel + vec2(0.5)) / terrain_grid_size, 0.0).r : 22.0);
+	}
+	return coast;
 }
 
 float coastal_gain(vec4 coast) {
@@ -46,5 +79,7 @@ float surface_elevation(vec2 point, vec4 coast) {
 		swell += elevation * shape.w;
 		chop += elevation * (1.0 - shape.w);
 	}
-	return tide + limit_swell(swell, coast.z) + chop;
+	float limited = limit_swell(swell, coast.z);
+	float depression = min(barrel_depression(point), max(0.0, limited + max(coast.z, 0.0) * 0.58));
+	return tide + limited - depression + chop;
 }

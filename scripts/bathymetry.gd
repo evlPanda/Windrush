@@ -1,6 +1,8 @@
 extends RefCounted
 ## Shared seabed and a baked, directional coastal-wave propagation field.
 
+const Broadwater = preload("res://scripts/broadwater_terrain.gd")
+
 const ISLANDS := [
 	[Vector2(-166.0, -24.0), Vector2(67.0, 119.0), 0.3, 18.0],
 	[Vector2(169.0, -26.0), Vector2(65.0, 123.0), 1.9, 15.0],
@@ -18,6 +20,12 @@ const GRID_SIZE := 193
 const GRID_STEP := 3.0
 const EXTENT := 288.0
 
+var real_coast := false
+var location_index := 0
+var center := Vector2.ZERO
+var grid_size := GRID_SIZE
+var grid_step := GRID_STEP
+var extent := EXTENT
 var flow := Vector2.UP
 var across := Vector2.RIGHT
 var field := PackedFloat32Array()
@@ -63,6 +71,24 @@ static func seabed_depth(at: Vector2) -> float:
 	return lerpf(depth, minf(depth, crest_depth), bank)
 
 
+func set_location(index: int) -> void:
+	if location_index == index:
+		return
+	location_index = index
+	real_coast = index > 0
+	grid_size = 257 if real_coast else GRID_SIZE
+	extent = 7200.0 if real_coast else EXTENT
+	grid_step = 2.0 * extent / (grid_size - 1)
+	if real_coast:
+		Broadwater.set_location(index)
+	center = Broadwater.origin + Broadwater.size * 0.5 if index == 2 else Vector2.ZERO
+	texture = null
+
+
+func depth_at(at: Vector2) -> float:
+	return -Broadwater.elevation(at) if real_coast else seabed_depth(at)
+
+
 static func dispersion_number(deep_number: float, depth: float) -> float:
 	# Solve k*tanh(k*h) = k_deep at fixed angular frequency.
 	var k := maxf(deep_number, sqrt(deep_number / depth))
@@ -80,40 +106,40 @@ func rebuild(direction: Vector2, wavelength: float, tidal_height: float) -> void
 	flow = direction
 	across = Vector2(-flow.y, flow.x)
 	tide = tidal_height
-	field.resize(GRID_SIZE * GRID_SIZE * 4)
+	field.resize(grid_size * grid_size * 4)
 	var previous := PackedFloat32Array()
-	previous.resize(GRID_SIZE)
+	previous.resize(grid_size)
 	var current := previous.duplicate()
 	var previous_limit := PackedFloat32Array()
-	previous_limit.resize(GRID_SIZE)
+	previous_limit.resize(grid_size)
 	previous_limit.fill(OCEAN_DEPTH)
 	var current_limit := previous_limit.duplicate()
 	var deep_number := TAU / wavelength
 	# A directional marching approximation to the eikonal equation. Each
 	# row chooses the earliest arriving wavefront from upstream neighbours.
 	# This bends phase fronts across the actual seabed without resetting phase.
-	for y in range(GRID_SIZE):
-		for x in range(GRID_SIZE):
-			var at := across * (x * GRID_STEP - EXTENT) + flow * (y * GRID_STEP - EXTENT)
-			var depth := seabed_depth(at) + tide
+	for y in range(grid_size):
+		for x in range(grid_size):
+			var at := center + across * (x * grid_step - extent) + flow * (y * grid_step - extent)
+			var depth := depth_at(at) + tide
 			var h := maxf(depth, 0.35)
 			var k := dispersion_number(deep_number, h)
-			var index := (y * GRID_SIZE + x) * 4
+			var index := (y * grid_size + x) * 4
 			var slowness := k / deep_number
 			var travel := 0.0
 			var limit := OCEAN_DEPTH
 			if y > 0:
 				limit = previous_limit[x]
-				travel = previous[x] + GRID_STEP * slowness
+				travel = previous[x] + grid_step * slowness
 				for side in [-1, 1]:
-					var neighbour := clampi(x + side, 0, GRID_SIZE - 1)
+					var neighbour := clampi(x + side, 0, grid_size - 1)
 					var offset := previous[neighbour] - previous[x]
 					# Half-cell interpolation allows shallower refraction angles.
-					var half := previous[x] + offset * 0.5 + GRID_STEP * slowness * 1.118034
+					var half := previous[x] + offset * 0.5 + grid_step * slowness * 1.118034
 					if half < travel:
 						travel = half
 						limit = lerpf(previous_limit[x], previous_limit[neighbour], 0.5)
-					var diagonal := previous[neighbour] + GRID_STEP * slowness * 1.414214
+					var diagonal := previous[neighbour] + grid_step * slowness * 1.414214
 					if diagonal < travel:
 						travel = diagonal
 						limit = previous_limit[neighbour]
@@ -123,8 +149,8 @@ func rebuild(direction: Vector2, wavelength: float, tidal_height: float) -> void
 			var shoal := clampf(sqrt(0.5 * k / (deep_number * group_factor)), 0.85, 1.65)
 			# Save unbroken shoaling gain; the shared surface applies the
 			# amplitude/depth limit using the currently selected swell height.
-			var edge := 1.0 - smoothstep(240.0, EXTENT, maxf(absf(x * GRID_STEP - EXTENT), absf(y * GRID_STEP - EXTENT)))
-			field[index] = (travel - y * GRID_STEP) * edge
+			var edge := 1.0 - smoothstep(extent - (500.0 if real_coast else 48.0), extent, maxf(absf(x * grid_step - extent), absf(y * grid_step - extent)))
+			field[index] = (travel - y * grid_step) * edge
 			field[index + 1] = lerpf(1.0, shoal, edge)
 			field[index + 2] = lerpf(OCEAN_DEPTH, depth, edge)
 			# Breaking dissipates energy along the incoming path. Retain a
@@ -132,7 +158,12 @@ func rebuild(direction: Vector2, wavelength: float, tidal_height: float) -> void
 			# Phase fronts can bend around a reef more quickly than energy
 			# fills its sheltered side. Retain the direct incoming column's
 			# breaking loss as well as the refracted path's transmission.
-			current_limit[x] = minf(minf(limit, previous_limit[x]), maxf(depth, 0.0) / shoal)
+			var transmission := minf(limit, previous_limit[x])
+			# The Shearwater southerly produces wind swell over the lagoon;
+			# allow the wave field to recover as fetch opens after a sandbank.
+			if location_index == 2:
+				transmission = minf(OCEAN_DEPTH, transmission + grid_step * 0.012)
+			current_limit[x] = minf(transmission, maxf(depth, 0.0) / shoal)
 			field[index + 3] = lerpf(OCEAN_DEPTH, current_limit[x], edge)
 		var swap := previous
 		previous = current
@@ -140,33 +171,36 @@ func rebuild(direction: Vector2, wavelength: float, tidal_height: float) -> void
 		var limit_swap := previous_limit
 		previous_limit = current_limit
 		current_limit = limit_swap
-	var image := Image.create_from_data(GRID_SIZE, GRID_SIZE, false, Image.FORMAT_RGBAF, field.to_byte_array())
+	var image := Image.create_from_data(grid_size, grid_size, false, Image.FORMAT_RGBAF, field.to_byte_array())
 	texture = ImageTexture.create_from_image(image)
 
 
 func sample(at: Vector2) -> Vector4:
-	var grid := (Vector2(at.dot(across), at.dot(flow)) + Vector2(EXTENT, EXTENT)) / GRID_STEP
-	grid = grid.clamp(Vector2.ZERO, Vector2.ONE * (GRID_SIZE - 1))
-	var x := mini(int(grid.x), GRID_SIZE - 2)
-	var y := mini(int(grid.y), GRID_SIZE - 2)
+	var grid := (Vector2((at - center).dot(across), (at - center).dot(flow)) + Vector2(extent, extent)) / grid_step
+	grid = grid.clamp(Vector2.ZERO, Vector2.ONE * (grid_size - 1))
+	var x := mini(int(grid.x), grid_size - 2)
+	var y := mini(int(grid.y), grid_size - 2)
 	var f := grid - Vector2(x, y)
-	var i := (y * GRID_SIZE + x) * 4
-	var j := i + GRID_SIZE * 4
+	var i := (y * grid_size + x) * 4
+	var j := i + grid_size * 4
 	var a := Vector4(field[i], field[i + 1], field[i + 2], field[i + 3])
 	var b := Vector4(field[i + 4], field[i + 5], field[i + 6], field[i + 7])
 	var c := Vector4(field[j], field[j + 1], field[j + 2], field[j + 3])
 	var d := Vector4(field[j + 4], field[j + 5], field[j + 6], field[j + 7])
-	return a.lerp(b, f.x).lerp(c.lerp(d, f.x), f.y)
+	var result := a.lerp(b, f.x).lerp(c.lerp(d, f.x), f.y)
+	if real_coast:
+		result.z = depth_at(at) + tide
+	return result
 
 
 func phase_delay(at: Vector2) -> float:
 	# The velocity gradient only needs the phase channel, so avoid building
 	# four complete RGBA samples for every derivative evaluation.
-	var grid := (Vector2(at.dot(across), at.dot(flow)) + Vector2(EXTENT, EXTENT)) / GRID_STEP
-	grid = grid.clamp(Vector2.ZERO, Vector2.ONE * (GRID_SIZE - 1))
-	var x := mini(int(grid.x), GRID_SIZE - 2)
-	var y := mini(int(grid.y), GRID_SIZE - 2)
+	var grid := (Vector2((at - center).dot(across), (at - center).dot(flow)) + Vector2(extent, extent)) / grid_step
+	grid = grid.clamp(Vector2.ZERO, Vector2.ONE * (grid_size - 1))
+	var x := mini(int(grid.x), grid_size - 2)
+	var y := mini(int(grid.y), grid_size - 2)
 	var f := grid - Vector2(x, y)
-	var i := (y * GRID_SIZE + x) * 4
-	var j := i + GRID_SIZE * 4
+	var i := (y * grid_size + x) * 4
+	var j := i + grid_size * 4
 	return lerpf(lerpf(field[i], field[i + 4], f.x), lerpf(field[j], field[j + 4], f.x), f.y)

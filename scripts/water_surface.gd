@@ -4,6 +4,7 @@ extends RefCounted
 const Sailing = preload("res://scripts/sailing.gd")
 const SwellSettings = preload("res://scripts/swell_settings.gd")
 const Bathymetry = preload("res://scripts/bathymetry.gd")
+const BarrelField = preload("res://scripts/barrel_field.gd")
 const SEA_LEVEL := -0.08
 const WindSettings = preload("res://scripts/wind_settings.gd")
 const SWELL_FLOW := Vector2.UP
@@ -30,6 +31,8 @@ const WAVE_SPECS := [
 # Each shape contains amplitude, phase offset, crest sharpness and swell flag.
 static var wind_flow := -WindSettings.direction_for_bearing(WindSettings.DEFAULT_BEARING)
 static var seabed := Bathymetry.new()
+static var barrel_field := BarrelField.new()
+static var barrel_amount := 1.0
 static var sea_level := SEA_LEVEL
 static var swell_reference_height := 0.92
 static var shore_breakers := 1.0
@@ -45,13 +48,15 @@ static func _static_init() -> void:
 	rebuild(SwellSettings.default_values())
 
 
-static func rebuild(settings: Dictionary, wind_from: Vector2 = Vector2.ZERO) -> void:
+static func rebuild(settings: Dictionary, wind_from: Vector2 = Vector2.ZERO, wind_speed: float = Sailing.WIND_SPEED) -> void:
 	if not wind_from.is_zero_approx():
 		wind_flow = -wind_from.normalized()
+	barrel_field.clear()
+	barrel_amount = float(settings.get("plunging_breakers", 1.0))
 	wave_vectors.clear()
 	wave_shapes.clear()
 	nominal_swell_velocity = Vector2.ZERO
-	whitecap_activity = wind_whitecap_activity(Sailing.WIND_SPEED * Sailing.KNOTS_PER_MPS, settings.chop_height, settings.whitecap_density)
+	whitecap_activity = wind_whitecap_activity(wind_speed * Sailing.KNOTS_PER_MPS, settings.chop_height, settings.whitecap_density)
 	surface_roughness = sqrt(maxf(settings.chop_height, 0.0) / 0.15) * settings.surface_roughness
 	var swell_weight := 0.0
 	for i in range(WAVE_COUNT):
@@ -59,7 +64,8 @@ static func rebuild(settings: Dictionary, wind_from: Vector2 = Vector2.ZERO) -> 
 		var long_wave := i < SWELL_COUNT
 		var spread: float = settings.swell_spread / 2.5 if long_wave else settings.chop_spread / 3.5
 		var direction_offset: float = settings.swell_direction if long_wave else 0.0
-		var base_direction := SWELL_FLOW if long_wave else wind_flow
+		var swell_flow := Vector2.LEFT if seabed.location_index == 1 else SWELL_FLOW
+		var base_direction := swell_flow if long_wave else wind_flow
 		var direction := base_direction.rotated(deg_to_rad(float(spec[0]) * spread + direction_offset))
 		var length_scale: float = settings.swell_length / 20.0 if long_wave else settings.chop_length / 8.5
 		var wave_number := TAU / (float(spec[1]) * length_scale)
@@ -95,10 +101,22 @@ static func configure_surface_material(material: ShaderMaterial) -> void:
 	material.set_shader_parameter("coastal_field", seabed.texture)
 	material.set_shader_parameter("coastal_flow", seabed.flow)
 	material.set_shader_parameter("coastal_across", seabed.across)
+	material.set_shader_parameter("coastal_grid_size", float(seabed.grid_size))
+	material.set_shader_parameter("coastal_grid_step", seabed.grid_step)
+	material.set_shader_parameter("coastal_extent", seabed.extent)
+	material.set_shader_parameter("coastal_center", seabed.center)
+	material.set_shader_parameter("real_coast", seabed.real_coast)
+	if seabed.real_coast:
+		var terrain = Bathymetry.Broadwater
+		material.set_shader_parameter("terrain_field", terrain.texture)
+		material.set_shader_parameter("terrain_origin", terrain.origin)
+		material.set_shader_parameter("terrain_step", terrain.STEP)
+		material.set_shader_parameter("terrain_grid_size", Vector2(terrain.GRID_WIDTH, terrain.grid_height))
 	material.set_shader_parameter("swell_reference_height", swell_reference_height)
 	material.set_shader_parameter("tide", sea_level - SEA_LEVEL)
 	material.set_shader_parameter("wave_vectors", wave_vectors)
 	material.set_shader_parameter("wave_shapes", wave_shapes)
+	barrel_field.apply(material)
 
 
 static func depth(at: Vector2) -> float:
@@ -148,7 +166,7 @@ static func limit_swell(elevation: float, local_depth: float) -> float:
 	return signf(elevation) * (knee + span * excess / maxf(span + excess, 0.001))
 
 
-static func height(at: Vector2, time: float) -> float:
+static func base_height(at: Vector2, time: float) -> float:
 	var coast := seabed.sample(at)
 	var chop := 0.0
 	for i in range(SWELL_COUNT, WAVE_COUNT):
@@ -157,15 +175,29 @@ static func height(at: Vector2, time: float) -> float:
 	return sea_level + limit_swell(_raw_swell(at, time, coast), coast.z) + chop * smoothstep(0.0, 0.6, coast.z)
 
 
+static func height(at: Vector2, time: float) -> float:
+	return base_height(at, time) - barrel_drawdown(at, time)
+
+
+static func barrel_drawdown(at: Vector2, time: float) -> float:
+	var drawdown := barrel_field.sample(at, time)
+	if drawdown <= 0.0:
+		return 0.0
+	var coast := seabed.sample(at)
+	var swell := limit_swell(_raw_swell(at, time, coast), coast.z)
+	return minf(drawdown, maxf(0.0, swell + maxf(0.0, coast.z) * 0.58))
+
+
 static func swell_height(at: Vector2, time: float) -> float:
 	var coast := seabed.sample(at)
-	return limit_swell(_raw_swell(at, time, coast), coast.z)
+	var swell := limit_swell(_raw_swell(at, time, coast), coast.z)
+	return swell - minf(barrel_field.sample(at, time), maxf(0.0, swell + maxf(0.0, coast.z) * 0.58))
 
 
-static func breaking_strength(at: Vector2, time: float, coast_amount: float, offshore_amount: float, velocity: Vector2 = Vector2.ZERO) -> float:
+static func breaking_strength(at: Vector2, time: float, coast_amount: float, offshore_amount: float, velocity: Vector2 = Vector2.ZERO, raw_crest: float = INF) -> float:
 	var coast := seabed.sample(at)
 	var h := maxf(coast.z, 0.0)
-	var crest := _raw_swell(at, time, coast)
+	var crest := raw_crest if is_finite(raw_crest) else _raw_swell(at, time, coast)
 	if h < 0.25 or crest < 0.16:
 		return 0.0
 	if velocity.is_zero_approx():

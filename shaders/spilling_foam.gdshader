@@ -4,6 +4,7 @@ render_mode unshaded, cull_disabled, depth_draw_never;
 #include "res://shaders/water_surface.gdshaderinc"
 
 uniform float mesh_time = 0.0;
+uniform vec3 foam_light = vec3(1.0);
 uniform float mean_sea_level = -0.08;
 varying vec3 foam_world;
 varying float opacity;
@@ -35,6 +36,6 @@ void fragment() {
 	float swirls = value_noise(p * 3.3 + vec2(0.0, wave_time * 0.8));
 	float bubbles = value_noise(p * 12.0 + vec2(wave_time * 0.5, -wave_time * 1.4));
 	float white = smoothstep(0.10, 0.72, swirls + bubbles * 0.30);
-	ALBEDO = mix(vec3(0.44, 0.76, 0.78), vec3(1.0, 0.99, 0.97), white);
+	ALBEDO = mix(vec3(0.44, 0.76, 0.78), vec3(1.0, 0.99, 0.97), white) * foam_light;
 	ALPHA = opacity * smoothstep(0.06, 0.52, swirls + bubbles * 0.25);
 }

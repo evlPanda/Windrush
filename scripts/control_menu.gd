@@ -4,21 +4,41 @@ const Settings = preload("res://scripts/control_settings.gd")
 const SwellSettings = preload("res://scripts/swell_settings.gd")
 const Sailing = preload("res://scripts/sailing.gd")
 const WindSettings = preload("res://scripts/wind_settings.gd")
+const SolarClock = preload("res://scripts/solar_clock.gd")
 const Bathymetry = preload("res://scripts/bathymetry.gd")
 
 signal resume_requested
 signal swell_changed
 signal wind_changed
+signal time_changed
 signal auto_trim_toggled(enabled: bool)
 signal rider_changed
 signal rig_changed
+signal location_changed(index: int)
 
 var settings: Settings
 var swell_settings: SwellSettings
 var wind_settings: WindSettings
+var solar_clock: SolarClock
+var date_fields: Dictionary = {}
+var time_slider: HSlider
+var time_readout: Label
+var clock_rate_picker: OptionButton
+var sun_readout: Label
+var location_picker: OptionButton
+var location_preview: TextureRect
+var location_map_caption: Label
+var location_description: Label
+var location_index := 0
 var wind_picker: OptionButton
 var wind_slider: HSlider
+var wind_speed_slider: HSlider
+var wind_speed_readout: Label
+var gust_toggle: CheckButton
+var gust_sliders: Dictionary = {}
+var gust_readouts: Dictionary = {}
 var wind_readout: Label
+var wind_compass: Label
 var waiting := ""
 var binding_buttons: Dictionary = {}
 var stick_picker: OptionButton
@@ -40,6 +60,9 @@ var outfit_picker: OptionButton
 var cap_toggle: CheckButton
 var rig_type_picker: OptionButton
 var rig_colour_picker: OptionButton
+var surf_camera_toggle: CheckButton
+var surf_camera_sliders: Dictionary = {}
+var surf_camera_readouts: Dictionary = {}
 
 
 func _ready() -> void:
@@ -71,10 +94,15 @@ func _ready() -> void:
 	layout.add_child(heading)
 	tabs = TabContainer.new()
 	layout.add_child(tabs)
+	var controls_scroll := ScrollContainer.new()
+	controls_scroll.name = "Controls"
+	controls_scroll.custom_minimum_size.y = 410
+	controls_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(controls_scroll)
 	var controls_page := VBoxContainer.new()
-	controls_page.name = "Controls"
+	controls_page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	controls_page.add_theme_constant_override("separation", 7)
-	tabs.add_child(controls_page)
+	controls_scroll.add_child(controls_page)
 	_build_controls_page(controls_page)
 	var swell_scroll := ScrollContainer.new()
 	swell_scroll.name = "Swell"
@@ -106,11 +134,36 @@ func _ready() -> void:
 	rig_page.add_theme_constant_override("separation", 10)
 	tabs.add_child(rig_page)
 	_build_rig_page(rig_page)
+	var wind_scroll := ScrollContainer.new()
+	wind_scroll.name = "Wind"
+	wind_scroll.custom_minimum_size.y = 410
+	wind_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(wind_scroll)
 	var wind_page := VBoxContainer.new()
-	wind_page.name = "Wind"
+	wind_page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wind_page.add_theme_constant_override("separation", 10)
-	tabs.add_child(wind_page)
+	wind_scroll.add_child(wind_page)
 	_build_wind_page(wind_page)
+	var location_page := VBoxContainer.new()
+	location_page.name = "Location"
+	location_page.add_theme_constant_override("separation", 10)
+	tabs.add_child(location_page)
+	_build_location_page(location_page)
+	var time_page := VBoxContainer.new()
+	time_page.name = "Time"
+	time_page.add_theme_constant_override("separation", 10)
+	tabs.add_child(time_page)
+	_build_time_page(time_page)
+	var camera_scroll := ScrollContainer.new()
+	camera_scroll.name = "Camera"
+	camera_scroll.custom_minimum_size.y = 410
+	camera_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(camera_scroll)
+	var camera_page := VBoxContainer.new()
+	camera_page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	camera_page.add_theme_constant_override("separation", 7)
+	camera_scroll.add_child(camera_page)
+	_build_camera_page(camera_page)
 	status = _label("", 14)
 	status.modulate = Color("ffd16e")
 	status.custom_minimum_size.y = 22
@@ -137,7 +190,7 @@ func _build_controls_page(layout: VBoxContainer) -> void:
 	subtitle.modulate = Color("bdd9d9")
 	layout.add_child(subtitle)
 	_add_section(layout, "KEYBOARD")
-	var labels := {"steer_left": "Steer left", "steer_right": "Steer right", "sheet_in": "Sheet in", "sheet_out": "Sheet out", "auto_trim": "Toggle auto trim", "jump": "Jump / pop", "restart": "Reset rider"}
+	var labels := {"steer_left": "Steer left", "steer_right": "Steer right", "sheet_in": "Sheet in", "sheet_out": "Sheet out", "auto_trim": "Toggle auto trim", "jump": "Jump / pop", "restart": "Reset rider", "zoom_in": "Camera zoom in", "zoom_out": "Camera zoom out"}
 	for action in labels:
 		var row := _row(layout, labels[action])
 		var button := Button.new()
@@ -167,7 +220,7 @@ func _build_swell_page(layout: VBoxContainer) -> void:
 	subtitle.modulate = Color("bdd9d9")
 	layout.add_child(subtitle)
 	_add_section(layout, "SWELL")
-	for key in ["swell_height", "swell_length", "swell_direction", "swell_spread", "swell_sets", "crest_sharpness", "breaking_crests", "shore_breakers", "tide"]:
+	for key in ["swell_height", "swell_length", "swell_direction", "swell_spread", "swell_sets", "crest_sharpness", "breaking_crests", "shore_breakers", "plunging_breakers", "tide"]:
 		_add_swell_slider(layout, key)
 	swell_summary = _label("", 13)
 	swell_summary.modulate = Color("bdd9d9")
@@ -260,20 +313,206 @@ func _build_wind_page(layout: VBoxContainer) -> void:
 	var controls := _tuning_slider(layout, WindSettings.BEARING_OPTION, _change_wind_bearing)
 	wind_slider = controls[0]
 	wind_readout = controls[1]
-	var note := _label("Directions are relative to the main beach. Port and starboard refer to the tack sailing out to sea.", 14)
+	var speed_controls := _tuning_slider(layout, WindSettings.SPEED_OPTION, _change_wind_speed)
+	wind_speed_slider = speed_controls[0]
+	wind_speed_readout = speed_controls[1]
+	var note := _label("Bearings are measured from north. Port and starboard presets refer to the tack sailing out to sea.", 14)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.custom_minimum_size.x = 520
 	note.modulate = Color("bdd9d9")
 	layout.add_child(note)
-	var compass := _label("0° offshore   ·   90° east   ·   180° onshore   ·   270° west", 14)
-	compass.modulate = Color("bdd9d9")
-	layout.add_child(compass)
+	wind_compass = _label("", 14)
+	wind_compass.modulate = Color("bdd9d9")
+	layout.add_child(wind_compass)
+	_add_section(layout, "GUSTS & LULLS")
+	gust_toggle = CheckButton.new()
+	gust_toggle.text = "Variable wind"
+	gust_toggle.toggled.connect(_change_gust_enabled)
+	layout.add_child(gust_toggle)
+	for key in WindSettings.GUST_OPTIONS:
+		var row := _tuning_slider(layout, WindSettings.GUST_OPTIONS[key], _change_gust.bind(key))
+		gust_sliders[key] = row[0]
+		gust_readouts[key] = row[1]
+	var gust_note := _label("Passing puffs and lulls move downwind. Watch for dark, ruffled patches before the wind reaches you.", 14)
+	gust_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	gust_note.custom_minimum_size.x = 520
+	gust_note.modulate = Color("bdd9d9")
+	layout.add_child(gust_note)
+
+
+func _build_time_page(layout: VBoxContainer) -> void:
+	_add_section(layout, "LOCAL DATE & TIME")
+	for key in ["year", "month", "day", "hour", "minute"]:
+		var row := _row(layout, key.capitalize())
+		var field := SpinBox.new()
+		field.min_value = {"year": 1900, "month": 1, "day": 1, "hour": 0, "minute": 0}[key]
+		field.max_value = {"year": 2100, "month": 12, "day": 31, "hour": 23, "minute": 59}[key]
+		field.custom_minimum_size = Vector2(140, 29)
+		row.add_child(field)
+		date_fields[key] = field
+		field.value_changed.connect(_change_time_part.bind(key))
+	var slider_row := _tuning_slider(layout, {"label": "Time of day", "min": 0.0, "max": 1439.0, "step": 1.0}, _change_time_of_day)
+	time_slider = slider_row[0]
+	time_readout = slider_row[1]
+	clock_rate_picker = _picker(_row(layout, "Clock speed"), ["Fixed time", "Real time (1×)", "30×", "120×"])
+	clock_rate_picker.item_selected.connect(_change_clock_rate)
+	var now := Button.new()
+	now.text = "Use current Gold Coast date and time"
+	now.pressed.connect(_use_current_time)
+	layout.add_child(now)
+	sun_readout = _label("", 14)
+	sun_readout.modulate = Color("bdd9d9")
+	layout.add_child(sun_readout)
+
+
+func _refresh_time() -> void:
+	var civil := solar_clock.date()
+	for key in date_fields:
+		var field: SpinBox = date_fields[key]
+		field.set_block_signals(true)
+		if key == "day":
+			field.max_value = SolarClock.days_in_month(civil.year, civil.month)
+		field.set_value_no_signal(civil[key])
+		field.set_block_signals(false)
+	time_slider.set_value_no_signal(civil.hour * 60 + civil.minute)
+	time_readout.text = "%02d:%02d AEST" % [civil.hour, civil.minute]
+	clock_rate_picker.select(solar_clock.rate_index)
+	var coordinates: Vector2 = SolarClock.LOCATIONS[location_index]
+	var direction := SolarClock.direction_at(solar_clock.local_seconds, coordinates.x, coordinates.y)
+	var azimuth := fposmod(rad_to_deg(atan2(direction.x, -direction.z)), 360.0)
+	sun_readout.text = "Sun: %.1f° true azimuth · %.1f° elevation · UTC+10" % [azimuth, rad_to_deg(asin(direction.y))]
+
+
+func _change_time_part(value: float, key: String) -> void:
+	solar_clock.set_part(key, int(value))
+	_save_time()
+
+
+func _change_time_of_day(value: float) -> void:
+	solar_clock.set_minute_of_day(int(value))
+	_save_time()
+
+
+func _change_clock_rate(index: int) -> void:
+	solar_clock.rate_index = index
+	_save_time()
+
+
+func _use_current_time() -> void:
+	solar_clock.use_current_time()
+	_save_time()
+
+
+func _save_time() -> void:
+	_refresh_time()
+	time_changed.emit()
+	status.text = "Time saved" if solar_clock.save_preferences() == OK else "Time updated for this session"
+
+
+func _build_camera_page(layout: VBoxContainer) -> void:
+	_add_section(layout, "SURF CAMERA")
+	surf_camera_toggle = CheckButton.new()
+	surf_camera_toggle.text = "Automatic surf camera"
+	surf_camera_toggle.toggled.connect(_change_surf_camera_enabled)
+	layout.add_child(surf_camera_toggle)
+	var note := _label("90° views the wave face from the shoreward side. Z/X still zoom.", 14)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.modulate = Color("bdd9d9")
+	layout.add_child(note)
+	for key in Settings.SURF_CAMERA_OPTIONS:
+		if key == "face_angle":
+			_add_section(layout, "SURF DETECTION & TRANSITION")
+		var slider_row := _tuning_slider(layout, Settings.SURF_CAMERA_OPTIONS[key], _change_surf_camera_value.bind(key))
+		surf_camera_sliders[key] = slider_row[0]
+		surf_camera_readouts[key] = slider_row[1]
+
+
+func _refresh_camera() -> void:
+	surf_camera_toggle.set_pressed_no_signal(settings.surf_camera_enabled)
+	for key in surf_camera_sliders:
+		var option: Dictionary = Settings.SURF_CAMERA_OPTIONS[key]
+		var value: float = settings.surf_camera_values[key]
+		surf_camera_sliders[key].set_value_no_signal(value)
+		surf_camera_sliders[key].editable = settings.surf_camera_enabled
+		var precision := 0 if option.step >= 1.0 else (2 if option.step < 0.5 else 1)
+		var format := "%." + str(precision) + "f"
+		var suffix := "°" if option.unit == "°" else " " + str(option.unit)
+		surf_camera_readouts[key].text = (format % value) + suffix
+
+
+func _change_surf_camera_enabled(enabled: bool) -> void:
+	settings.surf_camera_enabled = enabled
+	_save_camera()
+
+
+func _change_surf_camera_value(value: float, key: String) -> void:
+	settings.set_surf_camera_value(key, value)
+	_save_camera()
+
+
+func _save_camera() -> void:
+	_refresh_camera()
+	status.text = "Camera saved" if settings.save_preferences() == OK else "Camera updated for this session"
+
+
+func _build_location_page(layout: VBoxContainer) -> void:
+	_add_section(layout, "SAILING LOCATION")
+	location_picker = _picker(_row(layout, "Map"), ["Island Bay", "Gold Coast Broadwater", "Shearwater"])
+	location_picker.custom_minimum_size.x = 265
+	location_picker.item_selected.connect(_change_location)
+	location_description = _label("", 15)
+	location_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	location_description.custom_minimum_size.x = 520
+	location_description.modulate = Color("bdd9d9")
+	layout.add_child(location_description)
+	location_preview = TextureRect.new()
+	location_preview.texture = preload("res://assets/maps/broadwater-preview.png")
+	location_preview.custom_minimum_size = Vector2(295, 315)
+	location_preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	location_preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	layout.add_child(location_preview)
+	location_map_caption = _label("", 14)
+	location_map_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	location_map_caption.modulate = Color("bdd9d9")
+	layout.add_child(location_map_caption)
+	_refresh_location_preview()
+
+
+func _refresh_location_preview() -> void:
+	location_description.text = ["Sail the original tropical island bay, with its offshore reef and breaking waves.", "Launch from Broadwater Tourist Park and explore Southport and the Seaway.", "Launch off Shearwater Park in Runaway Bay. The northern Broadwater map starts with a 20-knot southerly and a 1 m southerly swell."][location_index]
+	location_preview.visible = location_index > 0
+	location_map_caption.visible = location_index > 0
+	location_preview.texture = preload("res://assets/maps/shearwater-preview.png") if location_index == 2 else preload("res://assets/maps/broadwater-preview.png")
+	location_map_caption.text = "North ↑  ·  8.9 × 10.0 km  ·  Orange dot: Shearwater Park" if location_index == 2 else "North ↑  ·  8.9 × 9.5 km  ·  Orange dot: starting position"
+
+
+func _change_location(index: int) -> void:
+	if index == location_index:
+		return
+	location_index = index
+	location_changed.emit(index)
+	_refresh_location_preview()
+	_refresh_wind()
+	_refresh_swell()
+	_refresh_time()
+	status.text = "Location selected · Resume sailing"
 
 
 func _refresh_wind() -> void:
 	wind_picker.select(wind_settings.nearest_preset())
 	wind_slider.set_value_no_signal(wind_settings.bearing)
-	wind_readout.text = "%03.0f°" % wind_settings.bearing
+	var compass_names := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+	wind_readout.text = "%03.0f° %s" % [wind_settings.bearing, compass_names[posmod(roundi(wind_settings.bearing / 45.0), 8)]]
+	wind_speed_slider.set_value_no_signal(wind_settings.speed_knots)
+	wind_speed_readout.text = "%.0f kn" % wind_settings.speed_knots
+	wind_compass.text = "0° N  ·  90° E  ·  180° S  ·  270° W"
+	gust_toggle.set_pressed_no_signal(wind_settings.gusts_enabled)
+	for key in gust_sliders:
+		var slider: HSlider = gust_sliders[key]
+		slider.set_value_no_signal(wind_settings.gust_values[key])
+		slider.editable = wind_settings.gusts_enabled
+		var option: Dictionary = WindSettings.GUST_OPTIONS[key]
+		gust_readouts[key].text = ("%.1f %s" if option.unit == "s" else "%.0f%s") % [wind_settings.gust_values[key], option.unit]
 
 
 func _change_wind_preset(index: int) -> void:
@@ -283,6 +522,21 @@ func _change_wind_preset(index: int) -> void:
 
 func _change_wind_bearing(value: float) -> void:
 	wind_settings.set_bearing(value)
+	_save_wind()
+
+
+func _change_wind_speed(value: float) -> void:
+	wind_settings.set_speed(value)
+	_save_wind()
+
+
+func _change_gust_enabled(value: bool) -> void:
+	wind_settings.gusts_enabled = value
+	_save_wind()
+
+
+func _change_gust(value: float, key: String) -> void:
+	wind_settings.set_gust(key, value)
 	_save_wind()
 
 
@@ -376,6 +630,10 @@ func _refresh() -> void:
 	_refresh_rider()
 	_refresh_rig()
 	_refresh_wind()
+	_refresh_time()
+	_refresh_camera()
+	location_picker.select(location_index)
+	_refresh_location_preview()
 
 
 func _refresh_swell() -> void:
@@ -384,9 +642,13 @@ func _refresh_swell() -> void:
 		swell_readouts[key].text = swell_settings.formatted(key)
 	var wave_number := TAU / float(swell_settings.values.swell_length)
 	var frequency := sqrt(Sailing.GRAVITY * wave_number)
-	var reef_depth := maxf(0.35, Bathymetry.seabed_depth(Bathymetry.REEF_CENTER) + float(swell_settings.values.tide))
+	var reference := Bathymetry.Broadwater.start_position if location_index > 0 else Bathymetry.REEF_CENTER
+	var depth := -Bathymetry.Broadwater.elevation(reference) if location_index > 0 else Bathymetry.seabed_depth(reference)
+	var reef_depth := maxf(0.35, depth + float(swell_settings.values.tide))
 	var reef_wavelength := TAU / Bathymetry.dispersion_number(wave_number, reef_depth)
-	swell_summary.text = "Offshore: %.1f s period · %.1f kn · Over reef: ~%.0f m wavelength" % [TAU / frequency, frequency / wave_number * Sailing.KNOTS_PER_MPS, reef_wavelength]
+	swell_summary.text = "Offshore: %.1f s period · %.1f kn · %s: ~%.0f m wavelength" % [TAU / frequency, frequency / wave_number * Sailing.KNOTS_PER_MPS, ["Over reef", "Broadwater", "Shearwater"][location_index], reef_wavelength]
+	if location_index == 2:
+		swell_summary.text += " · 0° offset = swell from south"
 
 
 func _refresh_gybe() -> void:
@@ -518,6 +780,10 @@ func _change_trigger(index: int) -> void:
 
 func _restore() -> void:
 	waiting = ""
+	if tabs.current_tab == 9:
+		settings.restore_surf_camera_defaults()
+		_save_camera()
+		return
 	if tabs.current_tab == 1:
 		swell_settings.restore_defaults()
 		_refresh_swell()
@@ -541,6 +807,14 @@ func _restore() -> void:
 	if tabs.current_tab == 5:
 		settings.restore_rig_defaults()
 		_save_rig()
+		return
+	if tabs.current_tab == 8:
+		solar_clock.restore_defaults()
+		_save_time()
+		return
+	if tabs.current_tab == 7:
+		location_picker.select(0)
+		_change_location(0)
 		return
 	if tabs.current_tab == 6:
 		wind_settings.restore_defaults()
